@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { windowsStore } from "../stores/windows";
-import { openReplay } from "./launcher";
+import { openBase64, openJwt, openQrCode, openReplay, openTextDiff } from "./launcher";
 
 const { backend } = vi.hoisted(() => ({ backend: { replay: vi.fn() as unknown } }));
 vi.mock("../api/runtime-backend", () => ({
@@ -27,6 +27,37 @@ test("replay windows open independently without secure-context crypto", async ()
   openReplay();
   expect(windowsStore.windows).toHaveLength(2);
   expect(ids).not.toContain(windowsStore.windows[1]!.id);
+});
+
+test.each([openBase64, openJwt, openQrCode, openTextDiff])(
+  "%s creates independent tool windows, including after closing a window",
+  async (openTool) => {
+    vi.stubGlobal("crypto", {});
+    openTool();
+    openTool();
+    const [first, second] = windowsStore.windows;
+    expect(first!.id).not.toBe(second!.id);
+    expect(first!.title).toBe(second!.title);
+    expect(first!.props).not.toBe(second!.props);
+    first!.props.example = "first window";
+    expect(second!.props.example).toBeUndefined();
+    await windowsStore.close(first!.id);
+    openTool();
+    expect(windowsStore.windows).toHaveLength(2);
+    expect(windowsStore.windows[1]!.id).not.toBe(first!.id);
+    expect(windowsStore.windows[1]!.id).not.toBe(second!.id);
+  },
+);
+
+test("Base64 prefill belongs to the new window only", () => {
+  openBase64({ action: "encode", text: "你好" });
+  openBase64({ action: "decode", text: "//4=" });
+  openBase64();
+  expect(windowsStore.windows.map((win) => win.props.prefill)).toEqual([
+    { action: "encode", text: "你好" },
+    { action: "decode", text: "//4=" },
+    undefined,
+  ]);
 });
 
 test("replay capability remains required to open a window", () => {

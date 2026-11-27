@@ -17,12 +17,13 @@ import BodyViewer from "../components/BodyViewer.vue";
 import WebSocketDetail from "../components/WebSocketDetail.vue";
 import { Io5Checkmark, Io5ChevronDown, Io5Copy, Io5Warning } from "vue-icons-plus/io5";
 import {
+  openBase64,
   openInterceptorSnapshot,
   openModificationValue,
   openReadonlyViewer,
   openReplay,
 } from "./launcher";
-import { openDropdownMenu } from "../stores/dialog";
+import { openContextMenu, openDropdownMenu } from "../stores/dialog";
 import { fullCurl } from "../utils/curl";
 import { prefillFromLog } from "../utils/replay";
 import { copyText as writeClipboardText } from "../utils/clipboard";
@@ -539,6 +540,40 @@ function openSnapshot(execution: InterceptorExecution): void {
   openInterceptorSnapshot(detail.value.session_id, detail.value.id, execution);
 }
 
+function headerValueContextMenu(event: MouseEvent): void {
+  const cell = event.currentTarget as HTMLElement;
+  const selection = window.getSelection();
+  const ranges = Array.from({ length: selection?.rangeCount ?? 0 }, (_, index) =>
+    selection!.getRangeAt(index),
+  )
+    .filter(
+      (range) =>
+        !range.collapsed &&
+        cell.contains(range.startContainer) &&
+        cell.contains(range.endContainer),
+    )
+    .sort((a, b) => a.compareBoundaryPoints(Range.START_TO_START, b));
+  // Capture the selection before the menu takes focus.
+  const text = ranges.map((range) => range.toString()).join("\n");
+  openContextMenu(event, [
+    {
+      label: t("编解码"),
+      children: [
+        {
+          label: t("编码base64"),
+          disabled: !text,
+          action: () => openBase64({ text, action: "encode" }),
+        },
+        {
+          label: t("尝试base64解码"),
+          disabled: !text,
+          action: () => openBase64({ text, action: "decode" }),
+        },
+      ],
+    },
+  ]);
+}
+
 function headerCount(headers: HeaderItem[]): string {
   return headers.length > 0 ? String(headers.length) : "";
 }
@@ -707,7 +742,7 @@ function headerCount(headers: HeaderItem[]): string {
               <tbody>
                 <tr v-for="(h, i) in detail.request.headers" :key="i">
                   <td class="mono kv-name">{{ h.name }}</td>
-                  <td class="mono kv-value">{{ h.value }}</td>
+                  <td class="mono kv-value" @contextmenu="headerValueContextMenu">{{ h.value }}</td>
                 </tr>
               </tbody>
             </table>
@@ -741,7 +776,9 @@ function headerCount(headers: HeaderItem[]): string {
                 <tbody>
                   <tr v-for="(h, i) in detail.response.headers" :key="i">
                     <td class="mono kv-name">{{ h.name }}</td>
-                    <td class="mono kv-value">{{ h.value }}</td>
+                    <td class="mono kv-value" @contextmenu="headerValueContextMenu">
+                      {{ h.value }}
+                    </td>
                   </tr>
                 </tbody>
               </table>

@@ -114,8 +114,6 @@ function onPayloadEdit(text: string): void {
 const editorOptions = {
   lineNumbers: "off",
   folding: false,
-  glyphMargin: false,
-  lineDecorationsWidth: 8,
 };
 
 const tokenEditorOptions = {

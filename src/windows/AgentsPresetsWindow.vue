@@ -306,7 +306,7 @@ onBeforeUnmount(() => {
           ref="editor"
           :model-value="draftContent"
           language="markdown"
-          :options="{ fontSize: 13, lineNumbersMinChars: 3 }"
+          :options="{ fontSize: 13 }"
           @update:model-value="draftContent = $event"
         />
         <div class="ap-statusbar">

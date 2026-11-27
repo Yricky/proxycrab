@@ -38,6 +38,7 @@ import ReplayWindow from "./ReplayWindow.vue";
 import type { ReplayDraft } from "../utils/replay";
 import { getBackend } from "../api/runtime-backend";
 import { t } from "../i18n";
+import type { Base64Prefill } from "../utils/base64";
 
 /** 内置浏览器窗口：同一 URL 复用已有窗口。 */
 export function openBrowser(url: string): void {
@@ -241,17 +242,20 @@ export function openSessionExportShare(sessionId: number, sessionName: string): 
   window.dispatchEvent(new CustomEvent("proxycrab-refresh-session-share", { detail: sessionId }));
 }
 
-export function openBase64(): void {
-  windowsStore.open("tool-base64", {
+let toolWindowId = 0;
+
+export function openBase64(prefill?: Base64Prefill): void {
+  windowsStore.open(`tool-base64-${++toolWindowId}`, {
     title: t("Base64 编解码"),
     component: Base64Window,
+    props: { prefill },
     width: 520,
     height: 460,
   });
 }
 
 export function openJwt(): void {
-  windowsStore.open("tool-jwt", {
+  windowsStore.open(`tool-jwt-${++toolWindowId}`, {
     title: t("JWT 解码 / 验签"),
     component: JwtWindow,
     width: 940,
@@ -260,7 +264,7 @@ export function openJwt(): void {
 }
 
 export function openQrCode(): void {
-  windowsStore.open("tool-qrcode", {
+  windowsStore.open(`tool-qrcode-${++toolWindowId}`, {
     title: t("二维码生成"),
     component: QrCodeWindow,
     width: 520,
@@ -269,7 +273,7 @@ export function openQrCode(): void {
 }
 
 export function openTextDiff(): void {
-  windowsStore.open("tool-text-diff", {
+  windowsStore.open(`tool-text-diff-${++toolWindowId}`, {
     title: t("文本比对"),
     component: TextDiffWindow,
     width: 940,

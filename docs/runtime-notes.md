@@ -210,6 +210,35 @@ Other independent connections remain open. A socket reused across multiple Sessi
 as a whole. Active Sessions still require deactivation before direct archive; in-progress
 requests no longer cause a Session-in-use error.
 
+## Debugging tools and editor codec menu
+
+Base64, JWT, request replay, QR code and text diff tools open a fresh independent floating window
+on every invocation. Existing tool windows keep their contents.
+
+All Monaco editors, including read-only previews and both sides of text diffs, use a compact
+left gutter: a minimum of two line-number digits and a four-pixel base decoration width. Ordinary
+editors disable the glyph margin and retain folding controls; side-by-side diffs retain Monaco's
+built-in gutter for diff actions. Line numbers grow automatically for longer documents.
+These editors provide an
+**Encode / Decode** submenu with **Encode Base64** and **Try Base64 decoding**. Both actions are
+disabled without a selection. Multiple nonempty selections are joined with newlines in document
+order and passed to a new Base64 window; the source editor is unchanged. Encoding uses UTF-8 and
+Standard Base64. Decoding runs once, automatically accepts Standard or URL-safe Base64, ignores
+whitespace and accepts omitted padding, and selects the detected mode in the tool.
+
+The Base64 tool uses editable plain-text Monaco editors for both original and encoded values,
+including the shared codec context menu. It displays valid UTF-8 output as text and other bytes
+with the existing HexViewer, including its selection/copy controls. Encoding a binary result uses
+the original bytes in the selected mode. **Clear binary content** returns the original-value area
+to an empty text field while keeping the encoded input; **Clear** empties both areas. Invalid Base64
+preserves the input and any previous result and displays an error. Automatic text/binary detection
+also applies when using the tool's Decode button manually.
+
+Request and response header values in the detail window provide the same codec submenu, using
+the application's context-menu styling. Only text selected entirely within the clicked value is
+passed to the new Base64 window; empty selections or selections in other fields leave both
+actions disabled. Submenus open on hover or click and move left or up near viewport edges.
+
 ## CLI browser UI
 
 Browser secure-context compatibility: request windows use page-local incremental IDs and work on

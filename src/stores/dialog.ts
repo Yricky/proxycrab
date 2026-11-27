@@ -21,7 +21,8 @@ export interface MenuItem {
   danger?: boolean;
   disabled?: boolean;
   dividerBefore?: boolean;
-  action: () => void;
+  action?: () => void;
+  children?: MenuItem[];
 }
 
 interface ConfirmState extends ConfirmOptions {

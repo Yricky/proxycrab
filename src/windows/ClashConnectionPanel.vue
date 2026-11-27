@@ -36,7 +36,6 @@ const configExternal = ref(false);
 const configDirty = computed(() => configDraft.value !== configSaved.value);
 const configEditorOptions = {
   fontSize: 12,
-  lineNumbersMinChars: 3,
   padding: { top: 8, bottom: 8 },
 };
 

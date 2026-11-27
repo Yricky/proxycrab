@@ -389,6 +389,9 @@ onBeforeUnmount(() => {
               <span>{{ t("正则表达式") }}</span>
             </label>
           </div>
+        </div>
+
+        <div class="fb-menu-options">
           <button
             v-for="column in BUILTIN_COLUMNS"
             :key="column.kind"
@@ -424,32 +427,33 @@ onBeforeUnmount(() => {
               class="fb-option-check"
             />
           </button>
-        </div>
 
-        <div class="fb-section">
-          <div class="fb-section-heading">
-            <span>{{ t("过滤脚本") }}</span>
+          <div class="fb-section">
+            <div class="fb-section-heading">
+              <span>{{ t("过滤脚本") }}</span>
+            </div>
+            <div v-if="filterScripts.length === 0" class="fb-empty">{{ t("暂无过滤脚本") }}</div>
+            <button
+              v-for="script in filterScripts"
+              :key="`filter:${script.name}`"
+              class="fb-option"
+              :class="{
+                selected:
+                  draft.option?.kind === 'script' && draft.option.script_name === script.name,
+              }"
+              @click="selectFilterScript(script.name)"
+            >
+              <Io5CodeSlash :size="13" class="fb-option-icon" />
+              <span class="fb-option-name" :title="scriptTitle(script)">{{
+                scriptLabel(script)
+              }}</span>
+              <Io5Checkmark
+                v-if="draft.option?.kind === 'script' && draft.option.script_name === script.name"
+                :size="13"
+                class="fb-option-check"
+              />
+            </button>
           </div>
-          <div v-if="filterScripts.length === 0" class="fb-empty">{{ t("暂无过滤脚本") }}</div>
-          <button
-            v-for="script in filterScripts"
-            :key="`filter:${script.name}`"
-            class="fb-option"
-            :class="{
-              selected: draft.option?.kind === 'script' && draft.option.script_name === script.name,
-            }"
-            @click="selectFilterScript(script.name)"
-          >
-            <Io5CodeSlash :size="13" class="fb-option-icon" />
-            <span class="fb-option-name" :title="scriptTitle(script)">{{
-              scriptLabel(script)
-            }}</span>
-            <Io5Checkmark
-              v-if="draft.option?.kind === 'script' && draft.option.script_name === script.name"
-              :size="13"
-              class="fb-option-check"
-            />
-          </button>
         </div>
       </div>
     </div>
@@ -591,13 +595,23 @@ onBeforeUnmount(() => {
   top: calc(100% + 4px);
   width: 300px;
   max-height: min(460px, calc(100vh - 170px));
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   padding: 4px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-popup);
   z-index: 1000;
+}
+.fb-menu > .fb-option,
+.fb-menu > .fb-section {
+  flex: none;
+}
+.fb-menu-options {
+  min-height: 0;
+  overflow-y: auto;
 }
 .fb-section {
   border-top: 1px solid var(--border);
