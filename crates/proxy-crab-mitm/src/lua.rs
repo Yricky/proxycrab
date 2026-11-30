@@ -29,6 +29,7 @@ use crate::{
 
 mod bytes;
 mod codec;
+mod protobuf;
 pub mod redaction;
 pub(crate) mod websocket;
 
@@ -226,7 +227,7 @@ impl ReusableScript {
                      local environment = {}
                      for key, value in next, base do
                        if key ~= "_G" then
-                         if type(value) == "table" and key ~= "base64" and key ~= "json" and key ~= "bytes" then
+                         if type(value) == "table" and key ~= "base64" and key ~= "json" and key ~= "bytes" and key ~= "protobuf" then
                            local copy = {}
                            for table_key, table_value in next, value do
                              copy[table_key] = table_value
@@ -483,6 +484,7 @@ fn safe_lua() -> Result<(Lua, codec::JsonWarningState)> {
     )?;
     bytes::install(&lua)?;
     let warnings = codec::install(&lua)?;
+    protobuf::install(&lua)?;
     Ok((lua, warnings))
 }
 
@@ -2908,6 +2910,101 @@ mod tests {
         )
         .unwrap();
         assert_eq!(response_effects.headers["x-codec"], ["WzFd"]);
+    }
+
+    #[test]
+    fn protobuf_module_is_available_to_all_script_types_and_reusable() {
+        let entry = entry();
+        let expression =
+            "protobuf.as(protobuf.get(protobuf.decode(string.char(8,150,1)), 1), 'uint64')";
+        let filter =
+            FilterEvaluator::new(&format!("return {expression} == '150'"), "protobuf").unwrap();
+        let column = ColumnEvaluator::new(&format!("return {expression}"), "protobuf").unwrap();
+        for _ in 0..2 {
+            assert!(filter.evaluate("", &entry).unwrap());
+            assert_eq!(column.evaluate(&entry).unwrap(), "150");
+        }
+        assert_eq!(
+            evaluate_routing(
+                &format!("return {expression} == '150'"),
+                "http",
+                &entry.request,
+                "example.com",
+                "127.0.0.1:1".parse().unwrap(),
+                "protobuf",
+                &[],
+                None,
+            )
+            .unwrap(),
+            RoutingResult::ActiveSession,
+        );
+        let effects = execute_request(
+            &format!("req.headers:set('x-protobuf', {expression})"),
+            &entry.request,
+        )
+        .unwrap();
+        assert_eq!(effects.headers["x-protobuf"], ["150"]);
+        let response = ResponseData {
+            status: 200,
+            version: "HTTP/1.1".into(),
+            headers: HeaderValues::new(),
+        };
+        let effects = execute_response(
+            &format!("resp.headers:set('x-protobuf', {expression})"),
+            &response,
+        )
+        .unwrap();
+        assert_eq!(effects.headers["x-protobuf"], ["150"]);
+        let redaction = super::redaction::RedactionEvaluator::new(
+            &format!("-- @proxycrab websocket-messages\nassert({expression} == '150')"),
+            "protobuf",
+        )
+        .unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                redaction
+                    .websocket_message(
+                        "/api/logs",
+                        "/protobuf",
+                        BodySide::Response,
+                        &serde_json::json!({}),
+                        vec![8, 150, 1],
+                    )
+                    .unwrap(),
+                Some(vec![8, 150, 1])
+            );
+        }
+    }
+
+    #[test]
+    fn protobuf_skill_fixture_reads_binary_capture_bodies() {
+        let source = include_str!("../../../skills/proxycrab/evals/fixtures/test-protobuf.lua");
+        let mut entry = entry();
+        entry.request.uri = "http://example.com/proxycrab-skill-eval/protobuf".into();
+        entry.outcome = CaptureOutcome::Success;
+        entry.response = Some(ResponseData {
+            status: 200,
+            version: "HTTP/1.1".into(),
+            headers: HeaderValues::new(),
+        });
+        let bodies = CaptureBodyAccess::new(|_| {
+            Ok(Some(BodySource {
+                data: BodySourceData::Bytes(b"\x1a\x07\x0a\x05Alice".to_vec()),
+                path: None,
+                stored_size: 9,
+                content_type: Some("application/x-protobuf".into()),
+                content_encodings: Vec::new(),
+            }))
+        });
+        let column = ColumnEvaluator::new(source, "protobuf-user").unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                column.evaluate_with_bodies(&entry, bodies.clone()).unwrap(),
+                "Alice"
+            );
+        }
+        entry.response = None;
+        assert_eq!(column.evaluate_with_bodies(&entry, bodies).unwrap(), "");
     }
 
     #[test]

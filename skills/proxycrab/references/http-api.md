@@ -936,7 +936,16 @@ upstream exchange to finish.
 
 ### `PUT /api/session-view?session_id=3`
 
-Atomically replaces all columns and preserves the current filter:
+Atomically replaces all columns and preserves the current filter. The `columns` array order is the
+persisted left-to-right table order (ID and the add-column action are not array entries). To reorder,
+read the current view and move complete column objects within the array, preserving widths and
+script names; do not recreate scripts or change the Session filter.
+
+The main management UI saves header drag ordering through this same operation. Shared viewers
+observe the owner's saved order but cannot save or locally drag-reorder columns: their Backend has
+no `replaceSessionView` method. Reordering columns does not change capture row sorting.
+
+Example replacement:
 
 ```json
 {

@@ -35,6 +35,7 @@ with hot reload, while GTK/WebKit and the helper processes are the exact binarie
 - Captured request/response bodies stream directly to disk without an application-level size limit; at most 256 client connections are accepted.
 - Body toolbars offer complete decoded downloads in desktop, CLI browser, and Session share views, including interceptor snapshots and supported breakpoint views. Downloads preserve original bytes and ignore preview formatting and the 16 MiB/1 GiB preview limits. Desktop saves stream to disk; browser saves use browser-managed Blobs.
 - Body types without a specialized preview and binary WebSocket messages use the shared Canvas HexViewer: adaptive four-byte groups, an optional ASCII pane, synchronized byte selection in both panes, and Canvas menus/scrollbars. Selected bytes can be copied as grouped Hex, byte-separated Hex, compact Hex, or the displayed ASCII string (nonprintable bytes become dots). Binary WebSocket previews render all loaded bytes; the 64 KiB text-preview cap does not apply. Existing Body and WebSocket read limits still apply.
+- The main Canvas table supports primary-mouse header dragging to reorder ordinary and script columns. ID stays first and the add-column action stays last; an insertion marker and floating header preview the move, and the header auto-scrolls near horizontal edges. Release saves the column array order to the viewed Session through `replaceSessionView`, preserving column widths and the filter; reopening the Session restores the order without changing row sorting. Click menus and boundary resizing remain unchanged. Escape, pointer cancellation, leaving the Canvas on release, or Session/column changes cancel the gesture. Shared backends without `replaceSessionView` cannot reorder, but still support local width adjustment.
 - WebSocket text messages use a read-only Monaco editor. Valid JSON gets JSON highlighting and the existing formatting toggle; other text uses plain-text mode. The 64 KiB text-preview limit remains; toolbar copy and download use the complete original message.
 - Blocking capture/bypass queries and management Lua evaluations: at most eight concurrently; excess work waits without occupying Tokio worker threads.
 
@@ -238,6 +239,15 @@ Request and response header values in the detail window provide the same codec s
 the application's context-menu styling. Only text selected entirely within the clicked value is
 passed to the new Base64 window; empty selections or selections in other fields leave both
 actions disabled. Submenus open on hover or click and move left or up near viewport edges.
+
+## Frontend development
+
+Monaco and all of its subpath imports are excluded from Vite dependency prebundling. Its editor,
+contributions and internal menu registries load through the normal ESM transform pipeline, avoiding
+stale shared-chunk URLs after dependency optimizer rebuilds. Production bundling is unchanged.
+After changing this setting, restart the development server and reload any already-open page once
+to discard old optimized module URLs. Browser verification servers should use a separate Vite
+`cacheDir` so they do not replace the running application's dependency cache.
 
 ## CLI browser UI
 

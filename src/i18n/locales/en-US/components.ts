@@ -58,6 +58,8 @@ export default {
   保存: "Save",
   "保存中…": "Saving…",
   保存列宽失败: "Failed to save column width",
+  保存列顺序失败: "Failed to save column order",
+  "列已变更，请重新拖动": "Columns have changed; please drag again",
   保存失败: "Save failed",
   保存并运行: "Save & run",
   关于: "About",

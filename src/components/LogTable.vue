@@ -23,7 +23,10 @@ import { buildSessionShareLinks } from "../utils/session-share";
 import {
   anchoredScrollTop,
   clamp,
+  columnDragScrollDelta,
+  columnInsertionIndex,
   fullyVisibleRowRange,
+  moveColumn,
   reconcileUnseenIds,
 } from "../utils/log-canvas";
 import {
@@ -444,9 +447,13 @@ async function updateColumns(
   if (sessionId === null || !replaceView) return;
   try {
     const view = await backend.getSessionView(sessionId);
-    await replaceView(sessionId, { columns: update(view.columns) });
-    widthOverrides.value = {};
-    await logsStore.syncSessionView({ resources: [{ kind: "session_view" }] });
+    const next = update(view.columns);
+    if (next === view.columns) return;
+    await replaceView(sessionId, { columns: next });
+    if (logsStore.sessionId === sessionId) {
+      widthOverrides.value = {};
+      await logsStore.syncSessionView({ resources: [{ kind: "session_view" }] });
+    }
   } catch (error) {
     reportError(error, errorMessage);
   }
@@ -636,6 +643,20 @@ interface PanState {
 
 const PAN_THRESHOLD = 8;
 
+interface ColumnDragState {
+  pointerId: number;
+  sessionId: number;
+  signature: string;
+  from: number;
+  insertion: number;
+  startX: number;
+  offsetX: number;
+  x: number;
+  y: number;
+  active: boolean;
+  lastFrame: number | null;
+}
+
 interface Palette {
   app: string;
   panel: string;
@@ -663,10 +684,95 @@ let drawFrame: number | undefined;
 let pillRect: Rect | null = null;
 let dragState: DragState | null = null;
 let panState: PanState | null = null;
+let columnDrag: ColumnDragState | null = null;
+let savingColumnOrder = false;
+const columnOrderSignature = computed(() =>
+  JSON.stringify(columns.value.map((column) => column.key)),
+);
 let ignoreNextClick = false;
+let suppressColumnClick = false;
 let capturedPointerId: number | null = null;
 let previousIds = new Set<number>();
 let previousSortDesc = logsStore.sortDesc;
+
+function isCurrentColumnDrag(state: ColumnDragState): boolean {
+  return logsStore.sessionId === state.sessionId && columnOrderSignature.value === state.signature;
+}
+
+function finishColumnDrag(commit = false): void {
+  const state = columnDrag;
+  if (!state) return;
+  const valid = isCurrentColumnDrag(state);
+  columnDrag = null;
+  capturedPointerId = null;
+  if (canvas.value?.hasPointerCapture(state.pointerId)) {
+    canvas.value.releasePointerCapture(state.pointerId);
+  }
+  if (state.active) {
+    // Cancellation may happen long before release; retain this until click or a fresh gesture.
+    suppressColumnClick = true;
+    ignoreNextClick = true;
+    window.setTimeout(() => {
+      ignoreNextClick = false;
+    }, 0);
+  }
+  if (canvas.value) canvas.value.style.cursor = "default";
+  scheduleDraw();
+  if (
+    !commit ||
+    !state.active ||
+    !valid ||
+    state.insertion === state.from ||
+    state.insertion === state.from + 1
+  )
+    return;
+  savingColumnOrder = true;
+  void updateColumns((current) => {
+    const signature = JSON.stringify(
+      current.map((column) =>
+        column.kind === "script" ? `script:${column.script_name}` : column.kind,
+      ),
+    );
+    if (signature !== state.signature) throw new Error(t("列已变更，请重新拖动"));
+    return moveColumn(current, state.from, state.insertion);
+  }, t("保存列顺序失败")).finally(() => {
+    savingColumnOrder = false;
+  });
+}
+
+function cancelColumnDrag(event?: PointerEvent): void {
+  if (!event || event.pointerId === columnDrag?.pointerId) finishColumnDrag();
+}
+
+function onColumnDragKeyDown(event: KeyboardEvent): void {
+  if (event.key === "Escape" && columnDrag) {
+    event.preventDefault();
+    cancelColumnDrag();
+  }
+}
+
+watch([() => logsStore.sessionId, columnOrderSignature], () => cancelColumnDrag(), {
+  flush: "sync",
+});
+
+function advanceColumnDrag(timestamp: number): void {
+  const state = columnDrag;
+  if (!state?.active) return;
+  if (!isCurrentColumnDrag(state)) {
+    cancelColumnDrag();
+    return;
+  }
+  const elapsed = state.lastFrame === null ? 0 : timestamp - state.lastFrame;
+  state.lastFrame = timestamp;
+  if (state.y >= 0 && state.y < HEADER_HEIGHT) {
+    const delta = columnDragScrollDelta(state.x, layout.value.bodyWidth, elapsed);
+    if (delta !== 0) setScrollOffsets(scrollLeft.value + delta, scrollTop.value, false);
+  }
+  state.insertion = columnInsertionIndex(
+    columns.value.map((_, index) => columnWidth(index)),
+    state.x + scrollLeft.value - ID_COLUMN_WIDTH,
+  );
+}
 
 function cssValue(style: CSSStyleDeclaration, name: string): string {
   return style.getPropertyValue(name).trim();
@@ -869,9 +975,11 @@ watch(
 
 function scheduleDraw(): void {
   if (drawFrame !== undefined) return;
-  drawFrame = window.requestAnimationFrame(() => {
+  drawFrame = window.requestAnimationFrame((timestamp) => {
     drawFrame = undefined;
+    advanceColumnDrag(timestamp);
     drawCanvas();
+    if (columnDrag?.active) scheduleDraw();
   });
 }
 
@@ -997,6 +1105,7 @@ function drawHeader(ctx: CanvasRenderingContext2D, colors: Palette): void {
     columns.value.length > 0 || !readonly,
   );
   columns.value.forEach((column, index) => {
+    const x = globalX - scrollLeft.value;
     drawHeaderCell(
       columnWidth(index),
       column.name,
@@ -1004,6 +1113,13 @@ function drawHeader(ctx: CanvasRenderingContext2D, colors: Palette): void {
       readonly ? undefined : "menu",
       !readonly || index < columns.value.length - 1,
     );
+    if (columnDrag?.active && columnDrag.from === index) {
+      ctx.save();
+      ctx.globalAlpha = 0.2;
+      ctx.fillStyle = colors.accent;
+      ctx.fillRect(x, 0, columnWidth(index), HEADER_HEIGHT);
+      ctx.restore();
+    }
   });
   if (!readonly) {
     drawHeaderCell(
@@ -1014,6 +1130,33 @@ function drawHeader(ctx: CanvasRenderingContext2D, colors: Palette): void {
       false,
       logsStore.sessionId === null,
     );
+  }
+
+  if (columnDrag?.active) {
+    const state = columnDrag;
+    const width = columnWidth(state.from);
+    const x = state.x - state.offsetX;
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = colors.elevated;
+    ctx.fillRect(x, 1, width, HEADER_HEIGHT - 2);
+    ctx.strokeStyle = colors.accent;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, 1.5, width - 1, HEADER_HEIGHT - 3);
+    ctx.beginPath();
+    ctx.rect(x, 0, width, HEADER_HEIGHT);
+    ctx.clip();
+    ctx.fillStyle = colors.text;
+    ctx.fillText(columns.value[state.from]?.name ?? "", x + 8, HEADER_HEIGHT / 2);
+    ctx.restore();
+    let boundary = ID_COLUMN_WIDTH;
+    for (let index = 0; index < state.insertion; index += 1) boundary += columnWidth(index);
+    ctx.strokeStyle = colors.accent;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(boundary - scrollLeft.value, 0);
+    ctx.lineTo(boundary - scrollLeft.value, HEADER_HEIGHT);
+    ctx.stroke();
   }
 
   if (hoverHit.value?.type === "resize") {
@@ -1370,6 +1513,31 @@ function hitCursor(hit: HitTarget | null): string {
 }
 
 function onPointerMove(event: PointerEvent): void {
+  if (columnDrag) {
+    if (event.pointerId !== columnDrag.pointerId) return;
+    if (!isCurrentColumnDrag(columnDrag)) {
+      cancelColumnDrag();
+      return;
+    }
+    const point = canvasPoint(event);
+    columnDrag.x = point.x;
+    columnDrag.y = point.y;
+    if (!columnDrag.active && Math.abs(point.x - columnDrag.startX) > PAN_THRESHOLD) {
+      columnDrag.active = true;
+      ignoreNextClick = true;
+    }
+    if (columnDrag.active) {
+      columnDrag.insertion = columnInsertionIndex(
+        columns.value.map((_, index) => columnWidth(index)),
+        point.x + scrollLeft.value - ID_COLUMN_WIDTH,
+      );
+      hoverHit.value = null;
+      hoveredRow.value = null;
+      if (canvas.value) canvas.value.style.cursor = "grabbing";
+      scheduleDraw();
+    }
+    return;
+  }
   if (panState && event.pointerId === panState.pointerId) {
     const point = canvasPoint(event);
     const dx = point.x - panState.startX;
@@ -1404,7 +1572,7 @@ function onPointerMove(event: PointerEvent): void {
 }
 
 function onPointerLeave(): void {
-  if (dragState) return;
+  if (dragState || columnDrag) return;
   hoverHit.value = null;
   hoveredRow.value = null;
   scheduleDraw();
@@ -1441,6 +1609,8 @@ function jumpScrollbar(axis: "x" | "y", event: PointerEvent, thumb: Rect): void 
 }
 
 function onPointerDown(event: PointerEvent): void {
+  if (columnDrag) return;
+  if (event.button === 0) suppressColumnClick = false;
   const point = canvasPoint(event);
   const hit = hitTest(point.x, point.y);
   // 触屏在内容区按下时进入平移滚动（滚动条拖拽与列宽调整仍走原有逻辑）。
@@ -1462,6 +1632,32 @@ function onPointerDown(event: PointerEvent): void {
     return;
   }
   if (!hit) return;
+  if (
+    hit.type === "header-column" &&
+    !readonly &&
+    !savingColumnOrder &&
+    logsStore.sessionId !== null &&
+    event.button === 0
+  ) {
+    let left = ID_COLUMN_WIDTH;
+    for (let index = 0; index < hit.index; index += 1) left += columnWidth(index);
+    columnDrag = {
+      pointerId: event.pointerId,
+      sessionId: logsStore.sessionId,
+      signature: columnOrderSignature.value,
+      from: hit.index,
+      insertion: hit.index,
+      startX: point.x,
+      offsetX: point.x + scrollLeft.value - left,
+      x: point.x,
+      y: point.y,
+      active: false,
+      lastFrame: null,
+    };
+    capturedPointerId = event.pointerId;
+    canvas.value?.setPointerCapture(event.pointerId);
+    return;
+  }
   if (hit.type === "resize") {
     ignoreNextClick = true;
     startResize(hit.index, event);
@@ -1489,6 +1685,20 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 function onPointerUp(event: PointerEvent): void {
+  if (columnDrag) {
+    if (event.pointerId !== columnDrag.pointerId) return;
+    onPointerMove(event);
+    const point = canvasPoint(event);
+    finishColumnDrag(
+      event.type !== "pointercancel" &&
+        point.x >= 0 &&
+        point.x < layout.value.bodyWidth &&
+        point.y >= 0 &&
+        point.y < viewportHeight.value,
+    );
+    onPointerMove(event);
+    return;
+  }
   if (capturedPointerId !== null && canvas.value?.hasPointerCapture(capturedPointerId)) {
     canvas.value.releasePointerCapture(capturedPointerId);
   }
@@ -1508,8 +1718,9 @@ function onPointerUp(event: PointerEvent): void {
 }
 
 function onCanvasClick(event: MouseEvent): void {
-  if (ignoreNextClick) {
+  if (ignoreNextClick || suppressColumnClick) {
     ignoreNextClick = false;
+    suppressColumnClick = false;
     return;
   }
   const point = canvasPoint(event);
@@ -1611,6 +1822,7 @@ watchEffect(() => {
 useBackendChanges(backend, onScriptChange);
 
 onMounted(() => {
+  window.addEventListener("keydown", onColumnDragKeyDown);
   void refreshColumnScripts();
   const updateSize = () => {
     const rect = tableWrap.value?.getBoundingClientRect();
@@ -1642,6 +1854,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  cancelColumnDrag();
+  window.removeEventListener("keydown", onColumnDragKeyDown);
   resizeObserver?.disconnect();
   themeObserver?.disconnect();
   if (drawFrame !== undefined) window.cancelAnimationFrame(drawFrame);
@@ -1661,6 +1875,7 @@ onBeforeUnmount(() => {
         @pointerdown="onPointerDown"
         @pointerup="onPointerUp"
         @pointercancel="onPointerUp"
+        @lostpointercapture="cancelColumnDrag"
         @click="onCanvasClick"
         @contextmenu="onCanvasContextMenu"
         @wheel="onWheel"

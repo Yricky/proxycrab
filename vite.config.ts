@@ -33,10 +33,8 @@ export default defineConfig({
   root: sourceRoot,
   plugins: [vue(), pureIconsPlugin, monacoWorkersShimPlugin],
   optimizeDeps: {
-    rolldownOptions: {
-      // dev 预打包不走上面的插件管线，需单独注入同一个 shim
-      plugins: [monacoWorkersShimPlugin],
-    },
+    // Monaco 的多个 ESM 入口共享注册表；跳过预打包，避免重建时旧页面引用失效的共享 chunk。
+    exclude: ["monaco-editor"],
   },
   resolve: {
     alias: [

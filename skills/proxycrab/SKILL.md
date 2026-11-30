@@ -290,6 +290,11 @@ each script's `--help` output for supported options.
 Read `references/lua-api.md` before creating Lua. Write source to a local `.lua` file so quoting and
 newlines remain exact.
 
+For raw protobuf without a schema, use `protobuf.decode(body:as_bytes())`,
+`protobuf.get(message, field_number, occurrence?)` and `protobuf.as(field, type)`.
+Only `uint64/string/bytes/message` interpretations are available; explicitly decode nested messages
+and keep 64-bit values as decimal strings. The Lua reference documents limits and wire values.
+
 For multiple values of one header, use `req.headers:set(name, {"first", "second"})` or the same
 method on `resp.headers`. This replaces existing values; `{}` deletes the header. Every array
 element must be a valid string. See the Lua reference for validation and modification history.

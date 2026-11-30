@@ -241,7 +241,7 @@ impl BytesView {
             .flatten()
     }
 
-    fn slice(&self, lua: &Lua, start: usize, end: usize) -> mlua::Result<Self> {
+    pub(super) fn slice(&self, lua: &Lua, start: usize, end: usize) -> mlua::Result<Self> {
         Self::pieces(lua, self.ranges(start, end))
     }
 
