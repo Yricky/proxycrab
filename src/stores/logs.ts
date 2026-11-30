@@ -1,4 +1,4 @@
-import { effectScope, reactive, watch } from "vue";
+import { computed, effectScope, reactive, watch } from "vue";
 import { runtimeBackend as backend } from "../api/runtime-backend";
 import type { HttpApiChange } from "../api/generated/HttpApiChange";
 import type { Column } from "../api/generated/Column";
@@ -6,6 +6,7 @@ import type { LogViewRow } from "../api/generated/LogViewRow";
 import type { LogViewsPayload } from "../api/generated/LogViewsPayload";
 import type { SessionFilter } from "../api/generated/SessionFilter";
 import { LruKeys } from "../utils/lru";
+import { columnKey } from "../utils/column-key";
 import { reportError } from "./app";
 import { t } from "../i18n";
 import { proxyStore } from "./proxy";
@@ -18,6 +19,11 @@ export function emptySessionFilter(): SessionFilter {
 export function cloneSessionFilter(filter: SessionFilter): SessionFilter {
   return JSON.parse(JSON.stringify(filter)) as SessionFilter;
 }
+
+export type CachedLogCell = { value: string; error?: string };
+export type CachedLogRow = Omit<LogViewRow, "cells"> & { cells: Map<string, CachedLogCell> };
+
+type RequestedColumn = { key: string; column: Column; version: number };
 
 /** 创建一份日志视图状态（会话自持，事件自行监听）。 */
 export function createLogsStore() {
@@ -42,8 +48,28 @@ export function createLogsStore() {
   const viewportIds = new Set<number>();
   const rowLru = new LruKeys<number>(ROW_CACHE_CAPACITY);
 
-  function cellErrorKey(id: number, columnIndex: number): string {
-    return `${id}:${columnIndex}`;
+  let nextColumnVersion = 0;
+  const columnVersions = new Map<string, number>();
+  const uniqueColumns = computed(() => {
+    const unique = new Map<string, Column>();
+    for (const column of logsStore.columns) {
+      const key = columnKey(column);
+      if (!unique.has(key)) unique.set(key, column);
+    }
+    return [...unique];
+  });
+
+  function requestedColumns(): RequestedColumn[] {
+    return uniqueColumns.value.map(([key, column]) => ({
+      key,
+      column,
+      version: columnVersions.get(key)!,
+    }));
+  }
+
+  function hasCachedRow(id: number): boolean {
+    const row = logsStore.rowsById.get(id);
+    return !!row && uniqueColumns.value.every(([key]) => row.cells.has(key));
   }
 
   function sortedUnique(ids: Iterable<number>): number[] {
@@ -64,15 +90,6 @@ export function createLogsStore() {
     );
   }
 
-  function columnContentSignature(columns: Column[]): string {
-    return JSON.stringify(
-      columns.map((column) => {
-        const { width: _width, ...content } = column;
-        return content;
-      }),
-    );
-  }
-
   function sameFilter(left: SessionFilter, right: SessionFilter): boolean {
     return JSON.stringify(left) === JSON.stringify(right);
   }
@@ -82,12 +99,7 @@ export function createLogsStore() {
     for (const id of proxyStore.activeNetlogIds(logsStore.sessionId)) {
       protectedIds.add(id);
     }
-    for (const id of rowLru.evict(protectedIds)) {
-      logsStore.rowsById.delete(id);
-      for (const key of logsStore.cellErrors.keys()) {
-        if (key.startsWith(`${id}:`)) logsStore.cellErrors.delete(key);
-      }
-    }
+    for (const id of rowLru.evict(protectedIds)) logsStore.rowsById.delete(id);
   }
 
   function indexOfId(sorted: number[], id: number): number {
@@ -151,8 +163,7 @@ export function createLogsStore() {
     columns: [] as Column[],
     /** Complete matching ID set, retained newest first. */
     ids: [] as number[],
-    rowsById: new Map<number, LogViewRow>(),
-    cellErrors: new Map<string, string>(),
+    rowsById: new Map<number, CachedLogRow>(),
     sortDesc: true,
     appliedFilter: emptySessionFilter() as SessionFilter,
     loading: false,
@@ -174,7 +185,7 @@ export function createLogsStore() {
       return this.sortDesc ? this.ids : [...this.ids].reverse();
     },
 
-    row(id: number): LogViewRow {
+    row(id: number): CachedLogRow {
       const cached = this.rowsById.get(id);
       if (cached) {
         rowLru.touch(id);
@@ -185,7 +196,7 @@ export function createLogsStore() {
         created_at: 0,
         updated_at: 0,
         outcome: proxyStore.isNetlogActive(logsStore.sessionId, id) ? "in_progress" : "success",
-        cells: this.columns.map(() => "…"),
+        cells: new Map(),
       };
     },
 
@@ -195,20 +206,32 @@ export function createLogsStore() {
       }
     },
 
-    applyColumns(columns: Column[], forceContentRefresh = false): void {
-      const contentChanged =
-        forceContentRefresh ||
-        columnContentSignature(this.columns) !== columnContentSignature(columns);
-      this.columns = columns;
-      if (contentChanged) {
-        rowGeneration += 1;
-        this.clearRows();
+    applyColumns(columns: Column[]): void {
+      const retained = new Set(columns.map(columnKey));
+      for (const key of columnVersions.keys()) {
+        if (retained.has(key)) continue;
+        columnVersions.delete(key);
+        for (const row of this.rowsById.values()) row.cells.delete(key);
       }
+      for (const key of retained) {
+        if (!columnVersions.has(key)) columnVersions.set(key, ++nextColumnVersion);
+      }
+      this.columns = columns;
+      if (viewportIds.size > 0) queueViewportHydrate();
+    },
+
+    invalidateColumns(keys: Iterable<string>): void {
+      for (const key of keys) {
+        if (!columnVersions.has(key)) continue;
+        columnVersions.set(key, ++nextColumnVersion);
+        for (const row of this.rowsById.values()) row.cells.delete(key);
+      }
+      if (viewportIds.size > 0) queueViewportHydrate();
     },
 
     clearRows(): void {
+      rowGeneration += 1;
       this.rowsById = new Map();
-      this.cellErrors = new Map();
       rowLru.clear();
     },
 
@@ -221,7 +244,7 @@ export function createLogsStore() {
 
     reset(): void {
       generation += 1;
-      rowGeneration += 1;
+      columnVersions.clear();
       this.columns = [];
       this.clearIds();
       this.clearRows();
@@ -241,46 +264,34 @@ export function createLogsStore() {
       this.rowsById.delete(id);
       pendingFilterIds.delete(id);
       rowLru.delete(id);
-      for (const key of this.cellErrors.keys()) {
-        if (key.startsWith(`${id}:`)) this.cellErrors.delete(key);
-      }
     },
 
-    mergeViews(payload: LogViewsPayload, requestedIds: number[]): void {
-      if (
-        this.columns.length === 0 &&
-        payload.columns.every((column) => column.kind !== "script_content")
-      ) {
-        this.applyColumns(payload.columns);
-      }
-      const returnedIds = new Set(payload.rows.map((row) => row.id));
-      for (const id of returnedIds) {
-        for (const key of this.cellErrors.keys()) {
-          if (key.startsWith(`${id}:`)) this.cellErrors.delete(key);
+    mergeViews(payload: LogViewsPayload, requestedIds: number[], columns: RequestedColumn[]): void {
+      const errors = new Map<string, string>();
+      for (const exception of payload.exceptions) {
+        if (exception.code === "log_not_found") this.removeLog(exception.id);
+        else if (exception.code === "column_script_error") {
+          errors.set(`${exception.id}:${exception.column_index}`, exception.message);
         }
       }
       for (const row of payload.rows) {
-        this.rowsById.set(row.id, row);
-        rowLru.touch(row.id);
+        const cached = this.rowsById.get(row.id);
+        if (cached && row.updated_at < cached.updated_at) continue;
+        const cells =
+          cached?.updated_at === row.updated_at ? cached.cells : new Map<string, CachedLogCell>();
+        columns.forEach(({ key, version }, index) => {
+          if (columnVersions.get(key) !== version || row.cells[index] === undefined) return;
+          cells.set(key, { value: row.cells[index], error: errors.get(`${row.id}:${index}`) });
+        });
+        this.rowsById.set(row.id, { ...row, cells });
       }
       for (const id of requestedIds) {
         if (this.rowsById.has(id)) rowLru.touch(id);
       }
-      for (const exception of payload.exceptions) {
-        if (exception.code === "log_not_found") {
-          this.removeLog(exception.id);
-        } else if (
-          exception.code === "column_script_error" &&
-          exception.column_index !== undefined &&
-          exception.column_index !== null
-        ) {
-          this.cellErrors.set(
-            cellErrorKey(exception.id, exception.column_index),
-            exception.message,
-          );
-        }
-      }
       evictRows();
+      if (payload.rows.some((row) => viewportIds.has(row.id) && !hasCachedRow(row.id))) {
+        queueViewportHydrate();
+      }
     },
 
     async hydrateNow(
@@ -289,32 +300,55 @@ export function createLogsStore() {
       targetRowGeneration: number,
       ids: number[],
       force: boolean,
+      missingOnly = false,
     ): Promise<void> {
       for (let index = 0; index < ids.length; index += VIEW_BATCH_SIZE) {
-        if (
-          logsStore.sessionId !== sessionId ||
-          generation !== targetGeneration ||
-          rowGeneration !== targetRowGeneration
-        ) {
-          return;
+        const columns = requestedColumns();
+        const groups = new Map<string, { ids: number[]; columns: RequestedColumn[] }>();
+        for (const id of ids.slice(index, index + VIEW_BATCH_SIZE)) {
+          const row = this.rowsById.get(id);
+          const needed = missingOnly ? columns.filter(({ key }) => !row?.cells.has(key)) : columns;
+          if (missingOnly && row && needed.length === 0) continue;
+          const key = JSON.stringify(needed.map((column) => column.key));
+          const group = groups.get(key) ?? { ids: [], columns: needed };
+          group.ids.push(id);
+          groups.set(key, group);
         }
-        const batch = ids.slice(index, index + VIEW_BATCH_SIZE);
-        const payload = await backend.getLogViews({
-          session_id: sessionId,
-          logs: batch.map((id) => {
-            const updatedAt = this.rowsById.get(id)?.updated_at;
-            return force || updatedAt === undefined ? { id } : { id, updated_at: updatedAt };
-          }),
-          view: { columns: this.columns },
-        });
-        if (
-          logsStore.sessionId !== sessionId ||
-          generation !== targetGeneration ||
-          rowGeneration !== targetRowGeneration
-        ) {
-          return;
+        for (const group of groups.values()) {
+          if (
+            logsStore.sessionId !== sessionId ||
+            generation !== targetGeneration ||
+            rowGeneration !== targetRowGeneration
+          )
+            return;
+          // Capture the current versions at send time; preceding groups may have awaited edits.
+          const keys = new Set(group.columns.map(({ key }) => key));
+          const requested = requestedColumns().filter(({ key }) => keys.has(key));
+          if (
+            missingOnly &&
+            requested.length === 0 &&
+            group.ids.every((id) => this.rowsById.has(id))
+          )
+            continue;
+          const payload = await backend.getLogViews({
+            session_id: sessionId,
+            logs: group.ids.map((id) => {
+              const row = this.rowsById.get(id);
+              const complete = row && requested.every(({ key }) => row.cells.has(key));
+              return force || missingOnly || !complete
+                ? { id }
+                : { id, updated_at: row.updated_at };
+            }),
+            view: { columns: requested.map(({ column }) => column) },
+          });
+          if (
+            logsStore.sessionId !== sessionId ||
+            generation !== targetGeneration ||
+            rowGeneration !== targetRowGeneration
+          )
+            return;
+          this.mergeViews(payload, group.ids, requested);
         }
-        this.mergeViews(payload, batch);
       }
     },
 
@@ -368,7 +402,7 @@ export function createLogsStore() {
         let frontier = -1;
         const limit = Math.max(0, visibleEnd + 1 - VIEW_BATCH_SIZE);
         for (let index = visibleEnd; index >= limit; index -= 1) {
-          if (!this.rowsById.has(displayed[index])) {
+          if (!hasCachedRow(displayed[index])) {
             frontier = index;
             break;
           }
@@ -382,29 +416,15 @@ export function createLogsStore() {
         let frontier = -1;
         const limit = Math.min(displayed.length, visibleStart + VIEW_BATCH_SIZE);
         for (let index = visibleStart; index < limit; index += 1) {
-          if (!this.rowsById.has(displayed[index])) {
+          if (!hasCachedRow(displayed[index])) {
             frontier = index;
             break;
           }
         }
         windowIds = frontier < 0 ? [] : displayed.slice(frontier, frontier + VIEW_BATCH_SIZE);
       }
-      const missing = windowIds.filter((id) => !this.rowsById.has(id));
-      if (missing.length > 0) {
-        const payload = await backend.getLogViews({
-          session_id: sessionId,
-          logs: missing.map((id) => ({ id })),
-          view: { columns: this.columns },
-        });
-        if (
-          logsStore.sessionId !== sessionId ||
-          generation !== targetGeneration ||
-          rowGeneration !== targetRowGeneration
-        ) {
-          return;
-        }
-        this.mergeViews(payload, missing);
-      }
+      const missing = windowIds.filter((id) => !hasCachedRow(id));
+      await this.hydrateNow(sessionId, targetGeneration, targetRowGeneration, missing, false, true);
       for (const id of windowIds) {
         if (this.rowsById.has(id)) rowLru.touch(id);
       }
@@ -498,6 +518,7 @@ export function createLogsStore() {
       const targetGeneration = ++generation;
       this.loading = true;
       this.loadProgress = null;
+      columnVersions.clear();
       this.columns = [];
       this.clearIds();
       this.clearRows();
@@ -580,9 +601,9 @@ export function createLogsStore() {
           resource.kind === "column_scripts" ? resource.names : [],
         ),
       );
-      const refreshRows =
-        all ||
-        this.columns.some((column) => column.kind === "script" && names.has(column.script_name));
+      // Invalidate before the view read so old in-flight script results cannot be installed.
+      if (all) this.clearRows();
+      else this.invalidateColumns([...names].map((name) => `script:${name}`));
       const option = this.appliedFilter.option;
       const refreshFilter =
         all ||
@@ -593,7 +614,7 @@ export function createLogsStore() {
       try {
         const view = await backend.getSessionView(sessionId);
         if (logsStore.sessionId !== sessionId) return;
-        this.applyColumns(view.columns, refreshRows);
+        this.applyColumns(view.columns);
         // 分享页保留自己的过滤条件；可写视图跟随后端保存的过滤条件。
         const filter = backend.replaceSessionFilter ? view.filter : this.appliedFilter;
         if (refreshFilter || !sameFilter(this.appliedFilter, filter)) {
@@ -693,8 +714,8 @@ export function createLogsStore() {
       }
     },
 
-    cellError(id: number, columnIndex: number): string | undefined {
-      return this.cellErrors.get(cellErrorKey(id, columnIndex));
+    cellError(id: number, key: string): string | undefined {
+      return this.rowsById.get(id)?.cells.get(key)?.error;
     },
 
     startPolling(): void {

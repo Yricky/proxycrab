@@ -15,7 +15,7 @@ const { backend, openMenuAt, reportError } = vi.hoisted(() => ({
 }));
 vi.mock("../api", () => ({ useBackend: () => backend }));
 vi.mock("../stores/app", () => ({ appStore: {}, reportError }));
-vi.mock("../stores/proxy", () => ({ proxyStore: {} }));
+vi.mock("../stores/proxy", () => ({ proxyStore: { isNetlogActive: () => false } }));
 vi.mock("../stores/sessions", () => ({ sessionsStore: {} }));
 vi.mock("../stores/dialog", () => ({
   openMenuAt,
@@ -64,6 +64,13 @@ beforeEach(() => {
     loading: false,
     appliedFilter: { option: null, input: "" },
     setViewportIds: vi.fn(),
+    row: (id: number) => ({
+      id,
+      created_at: 1,
+      updated_at: 1,
+      outcome: "success",
+      cells: new Map(),
+    }),
     cellError: vi.fn(),
     syncSessionView: vi.fn(async () => {
       logs.columns = saved;
@@ -121,6 +128,243 @@ async function flush() {
   for (let i = 0; i < 8; i += 1) await Promise.resolve();
   await nextTick();
 }
+
+function mockCanvasDrawing() {
+  const fills: Array<{ color: string; y: number; height: number }> = [];
+  const ctx: any = new Proxy(
+    {
+      measureText: () => ({ width: 20 }),
+      fillRect: (_x: number, y: number, _width: number, height: number) =>
+        fills.push({ color: ctx.fillStyle, y, height }),
+    },
+    { get: (target: any, key) => (key in target ? target[key] : () => {}) },
+  );
+  vi.stubGlobal("document", { documentElement: {} });
+  vi.stubGlobal("getComputedStyle", () => ({
+    getPropertyValue: (name: string) => (name === "--bg-selected" ? "blue" : "gray"),
+  }));
+  view.canvas.getContext = () => ctx;
+  return fills;
+}
+
+test.each([
+  {
+    descending: false,
+    follow: false,
+    before: 520,
+    after: 520,
+    oldIndex: 21,
+    newIndex: 21,
+    oldId: 22,
+    newId: 22,
+  },
+  {
+    descending: false,
+    follow: true,
+    before: 2388,
+    after: 2414,
+    oldIndex: 93,
+    newIndex: 94,
+    oldId: 94,
+    newId: 95,
+  },
+  {
+    descending: true,
+    follow: false,
+    before: 520,
+    after: 546,
+    oldIndex: 21,
+    newIndex: 22,
+    oldId: 79,
+    newId: 79,
+  },
+  {
+    descending: true,
+    follow: true,
+    before: 0,
+    after: 0,
+    oldIndex: 1,
+    newIndex: 1,
+    oldId: 99,
+    newId: 100,
+  },
+])(
+  "stationary hover follows the pointer for descending=$descending follow=$follow",
+  async (scenario) => {
+    await mount();
+    const ids = Array.from({ length: 100 }, (_, index) => index + 1);
+    Object.assign(logs, {
+      sortDesc: scenario.descending,
+      sortedIds: scenario.descending ? [...ids].reverse() : ids,
+    });
+    view.following = scenario.follow;
+    view.setScrollOffsets(0, scenario.before);
+    view.onPointerMove(pointer(100, { clientY: 65 }));
+    view.updateHover();
+    expect(view.hoveredRow).toBe(scenario.oldIndex);
+    expect(logs.sortedIds[view.hoveredRow]).toBe(scenario.oldId);
+    view.panelLogId = scenario.oldId;
+    const next = [...ids, 101];
+    Object.assign(logs, { sortedIds: scenario.descending ? next.reverse() : next });
+    view.setScrollOffsets(0, scenario.after);
+    view.updateHover();
+    expect(view.hoveredRow).toBe(scenario.newIndex);
+    expect(logs.sortedIds[view.hoveredRow]).toBe(scenario.newId);
+    expect(view.panelLogId).toBe(scenario.oldId);
+  },
+);
+
+test("painting recomputes the hovered row after scrolling without a pointer event", async () => {
+  await mount();
+  Object.assign(logs, { sortedIds: Array.from({ length: 100 }, (_, index) => index + 1) });
+  const fills = mockCanvasDrawing();
+  view.setScrollOffsets(0, 520);
+  view.onPointerMove(pointer(100, { clientY: 65 }));
+  view.drawCanvas();
+  expect(fills.filter((fill) => fill.color === "blue")).toEqual([
+    { color: "blue", y: 54, height: 26 },
+  ]);
+  fills.length = 0;
+  view.setScrollOffsets(0, 546);
+  view.drawCanvas();
+  expect(fills.filter((fill) => fill.color === "blue")).toEqual([
+    { color: "blue", y: 54, height: 26 },
+  ]);
+  expect(view.hoveredRow).toBe(22);
+});
+
+test("pill hit testing uses the current paint geometry rather than the preceding frame", async () => {
+  await mount();
+  Object.assign(logs, { sortedIds: Array.from({ length: 100 }, (_, index) => index + 1) });
+  mockCanvasDrawing();
+  view.onPointerMove(pointer(260, { clientY: 45 }));
+  view.drawCanvas();
+  expect(view.hoveredRow).toBe(0);
+  view.following = false;
+  view.unseenIds = new Set([101]);
+  view.drawCanvas();
+  expect(view.hoverHit).toEqual({ type: "pill" });
+  view.following = true;
+  view.drawCanvas();
+  expect(view.hoveredRow).toBe(0);
+  logs.sortDesc = false;
+  view.following = false;
+  view.drawCanvas();
+  expect(view.hoveredRow).toBe(0);
+  view.onPointerMove(pointer(260, { clientY: 220 }));
+  view.drawCanvas();
+  expect(view.hoverHit).toEqual({ type: "pill" });
+  view.viewportHeight = 180;
+  view.drawCanvas();
+  expect(view.hoverHit).toBeNull();
+});
+
+test("clicks hit current rows rather than the prior hover target", async () => {
+  await mount();
+  Object.assign(logs, { sortedIds: [3, 2, 1] });
+  const event = pointer(100, { clientY: 65 });
+  view.onPointerMove(event);
+  view.updateHover();
+  expect(logs.sortedIds[view.hoveredRow]).toBe(2);
+  Object.assign(logs, { sortedIds: [4, 3, 2, 1] });
+  view.onCanvasClick(event);
+  expect(view.panelLogId).toBe(3);
+});
+
+test("hover uses current Canvas client geometry and clears outside its bounds", async () => {
+  await mount();
+  Object.assign(logs, { sortedIds: [3, 2, 1] });
+  view.onPointerMove(pointer(100, { clientY: 65 }));
+  view.updateHover();
+  expect(view.hoveredRow).toBe(1);
+  view.canvas.getBoundingClientRect = () => ({ left: 20, top: 26 });
+  view.updateHover();
+  expect(view.hoveredRow).toBe(0);
+  view.canvas.getBoundingClientRect = () => ({ left: 20, top: 100 });
+  view.updateHover();
+  expect(view.hoverHit).toBeNull();
+  expect(view.canvas.style.cursor).toBe("default");
+  for (const [x, y] of [
+    [-1, 14],
+    [10, -1],
+    [550, 65],
+    [100, 240],
+  ]) {
+    expect(view.hitTest(x, y)).toBeNull();
+  }
+});
+
+test("hover re-hits current cell/header widths and does not replace unchanged targets or schedule frames", async () => {
+  await mount();
+  Object.assign(logs, { sortedIds: [1] });
+  view.onPointerMove(pointer(200, { clientY: 40 }));
+  view.updateHover();
+  expect(view.hoverHit).toEqual({ type: "row", rowIndex: 0, cellIndex: 1 });
+  const hit = view.hoverHit;
+  view.drawFrame = undefined;
+  vi.mocked(window.requestAnimationFrame).mockClear();
+  view.updateHover();
+  expect(view.hoverHit).toBe(hit);
+  expect(window.requestAnimationFrame).not.toHaveBeenCalled();
+  logs.columns = [{ ...saved[0]!, width: 180 }, ...saved.slice(1)];
+  view.updateHover();
+  expect(view.hoverHit).toEqual({ type: "row", rowIndex: 0, cellIndex: 0 });
+  view.onPointerMove(pointer(160));
+  view.updateHover();
+  expect(view.hoverHit).toEqual({ type: "header-column", index: 0 });
+  logs.columns = [...saved];
+  view.updateHover();
+  expect(view.hoverHit).toEqual({ type: "header-column", index: 1 });
+  view.viewportWidth = 240;
+  view.columnScripts = [{ name: "business/status", content: "return 1", display_name: "Status" }];
+  view.onPointerMove(pointer(200));
+  view.updateHover();
+  expect(view.headerTitle).toBeUndefined();
+  view.setScrollOffsets(150, 0);
+  view.updateHover();
+  expect(view.headerTitle).toBe("Status (business/status)");
+  expect(view.canvas.style.cursor).toBe("pointer");
+});
+
+test("leaving, pointer cancellation and touch input clear hover rather than reviving stale coordinates", async () => {
+  await mount();
+  Object.assign(logs, { sortedIds: [3, 2, 1] });
+  const event = pointer(100, { clientY: 65 });
+  view.onPointerMove(event);
+  view.updateHover();
+  expect(view.hoveredRow).toBe(1);
+  view.onPointerLeave();
+  view.setScrollOffsets(0, 26);
+  view.updateHover();
+  expect(view.hoverHit).toBeNull();
+  view.onPointerMove(event);
+  view.onPointerUp({ ...event, type: "pointercancel" });
+  view.updateHover();
+  expect(view.hoverHit).toBeNull();
+  view.onPointerMove({ ...event, pointerType: "touch" });
+  view.updateHover();
+  expect(view.hoveredRow).toBeNull();
+});
+
+test("active column and scrollbar drags suppress row hover and preserve grabbing cursor", async () => {
+  await mount();
+  Object.assign(logs, { sortedIds: Array.from({ length: 100 }, (_, index) => index + 1) });
+  view.onPointerDown(pointer(100));
+  view.onPointerMove(pointer(180, { clientY: 65 }));
+  view.updateHover();
+  expect(view.hoveredRow).toBeNull();
+  expect(view.canvas.style.cursor).toBe("grabbing");
+  view.cancelColumnDrag();
+  view.onPointerDown(pointer(546, { clientY: 40 }));
+  view.onPointerMove(pointer(100, { clientY: 65 }));
+  view.updateHover();
+  expect(view.hoveredRow).toBeNull();
+  expect(view.canvas.style.cursor).toBe("grabbing");
+  view.onPointerUp(pointer(100, { clientY: 65 }));
+  view.updateHover();
+  expect(view.hoveredRow).not.toBeNull();
+  expect(view.canvas.style.cursor).toBe("pointer");
+});
 
 test("drag saves ordered server column objects and widths, without sorting rows or opening a menu", async () => {
   await mount();
@@ -204,6 +448,33 @@ test("readonly backends cannot reorder but retain local width adjustment", async
   await flush();
   expect(view.columnWidth(0)).toBe(100);
   expect(backend.getSessionView).not.toHaveBeenCalled();
+});
+
+test("duplicate columns share content keys but resize independently", async () => {
+  saved = [
+    { kind: "uri", width: 140 },
+    { kind: "uri", width: 200 },
+  ];
+  logs.columns = [...saved];
+  await mount();
+  view.onPointerDown(pointer(198));
+  const move = new Event("pointermove");
+  Object.assign(move, { clientX: 218 });
+  window.dispatchEvent(move);
+  expect(view.columnWidth(0)).toBe(160);
+  expect(view.columnWidth(1)).toBe(200);
+  window.dispatchEvent(new Event("pointerup"));
+  await flush();
+  expect(saved.map((column) => column.width)).toEqual([160, 200]);
+  const row = {
+    id: 1,
+    created_at: 1,
+    updated_at: 2,
+    outcome: "success",
+    cells: new Map([["uri", { value: "shared" }]]),
+  };
+  expect(view.displayCellValue(row, 0)).toBe("shared");
+  expect(view.displayCellValue(row, 1)).toBe("shared");
 });
 
 test.each(["pointercancel", "capture", "escape", "outside"])(

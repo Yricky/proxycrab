@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from "vue";
 import { useBackend } from "../api";
 import { t } from "../i18n";
-import type { LogsStore } from "../stores/logs";
+import type { CachedLogRow, LogsStore } from "../stores/logs";
 import { sessionsStore } from "../stores/sessions";
 import { proxyStore } from "../stores/proxy";
 import { appStore, reportError } from "../stores/app";
@@ -13,7 +13,7 @@ import CellContentPopup from "./CellContentPopup.vue";
 import type { Column } from "../api/generated/Column";
 import type { HttpApiChange } from "../api/generated/HttpApiChange";
 import { resourceKinds, useBackendChanges } from "../utils/api-changes";
-import type { LogViewRow } from "../api/generated/LogViewRow";
+import { columnKey } from "../utils/column-key";
 import type { Script } from "../api/types";
 import { scriptLabel, scriptLabelFor, scriptTitle } from "../utils/script-label";
 import { isInactiveInProgress } from "../utils/capture-outcome";
@@ -71,8 +71,12 @@ const viewportWidth = ref(0);
 const viewportHeight = ref(0);
 const scrollTop = ref(0);
 const scrollLeft = ref(0);
-const hoveredRow = ref<number | null>(null);
 const hoverHit = ref<HitTarget | null>(null);
+const hoveredRow = computed(() => {
+  const hit = hoverHit.value;
+  return hit?.type === "row" ? hit.rowIndex : null;
+});
+let pointerPosition: Pick<MouseEvent, "clientX" | "clientY"> | null = null;
 const unseenIds = ref<Set<number>>(new Set());
 const following = ref(true);
 const cellPopup = ref<{ text: string; x: number; y: number } | null>(null);
@@ -82,10 +86,17 @@ watch(
 );
 
 /**
- * Local width overrides (stable column key → px) for live resize. 有 Session 写入接口时
+ * Local width overrides (layout index → px), separate from shared content keys. 有 Session 写入接口时
  * 松手后写回视图；只读分享页没有写入接口，覆盖只保留在当前页面内存里。
  */
-const widthOverrides = ref<Record<string, number>>({});
+const widthOverrides = ref<Record<number, number>>({});
+watch(
+  [() => logsStore.sessionId, () => JSON.stringify(logsStore.columns)],
+  () => {
+    widthOverrides.value = {};
+  },
+  { flush: "sync" },
+);
 
 const columnScripts = ref<Script[]>([]);
 
@@ -94,7 +105,7 @@ type TableColumn = Column & { key: string; name: string };
 
 const columns = computed<TableColumn[]>(() =>
   logsStore.columns.map((column) => {
-    const key = column.kind === "script" ? `script:${column.script_name}` : column.kind;
+    const key = columnKey(column);
     const name =
       column.kind === "script"
         ? scriptLabelFor(columnScripts.value, column.script_name)
@@ -113,8 +124,7 @@ const headerTitle = computed(() => {
 });
 
 function columnWidth(index: number): number {
-  const key = columns.value[index]?.key;
-  const override = key === undefined ? undefined : widthOverrides.value[key];
+  const override = widthOverrides.value[index];
   if (override !== undefined) return override;
   const w = columns.value[index]?.width;
   return w && w > 0 ? w : 160;
@@ -460,8 +470,7 @@ async function updateColumns(
 }
 
 function currentChoiceKey(index: number): string {
-  const column = columns.value[index];
-  return column?.kind === "script" ? `script:${column.script_name}` : (column?.kind ?? "");
+  return columns.value[index]?.key ?? "";
 }
 
 async function showColumnMenu(index: number, x: number, y: number): Promise<void> {
@@ -536,13 +545,10 @@ function startResize(index: number, event: PointerEvent): void {
   event.stopPropagation();
   const startX = event.clientX;
   const startWidth = columnWidth(index);
-  const columnKey = columns.value[index]?.key;
   let width = startWidth;
   const onMove = (e: PointerEvent) => {
     width = Math.max(startWidth + e.clientX - startX, MIN_COLUMN_WIDTH);
-    if (columnKey !== undefined) {
-      widthOverrides.value = { ...widthOverrides.value, [columnKey]: width };
-    }
+    widthOverrides.value = { ...widthOverrides.value, [index]: width };
   };
   const onUp = () => {
     window.removeEventListener("pointermove", onMove);
@@ -586,8 +592,8 @@ function cellClass(index: number, value: string): string {
   return "";
 }
 
-function displayCellValue(row: LogViewRow, index: number): string {
-  const rawValue = row.cells[index] ?? "";
+function displayCellValue(row: CachedLogRow, index: number): string {
+  const rawValue = row.cells.get(columns.value[index]?.key ?? "")?.value ?? "…";
   if (rawValue === "…") return rawValue;
   const kind = columns.value[index]?.kind;
   if (kind === "created_at") return formatDateTimeWithZone(row.created_at);
@@ -595,7 +601,7 @@ function displayCellValue(row: LogViewRow, index: number): string {
   return rawValue;
 }
 
-function outcomeDotClass(row: LogViewRow): string {
+function outcomeDotClass(row: CachedLogRow): string {
   const active = proxyStore.isNetlogActive(logsStore.sessionId, row.id);
   if (isInactiveInProgress(row.outcome, active)) return "stale";
   if (active) return "active";
@@ -728,11 +734,7 @@ function finishColumnDrag(commit = false): void {
     return;
   savingColumnOrder = true;
   void updateColumns((current) => {
-    const signature = JSON.stringify(
-      current.map((column) =>
-        column.kind === "script" ? `script:${column.script_name}` : column.kind,
-      ),
-    );
+    const signature = JSON.stringify(current.map(columnKey));
     if (signature !== state.signature) throw new Error(t("列已变更，请重新拖动"));
     return moveColumn(current, state.from, state.insertion);
   }, t("保存列顺序失败")).finally(() => {
@@ -1291,7 +1293,7 @@ function drawRows(ctx: CanvasRenderingContext2D, colors: Palette): void {
         columnWidth(columnIndex),
         value,
         codeColor(columnIndex, value, colors),
-        logsStore.cellError(id, columnIndex) !== undefined,
+        logsStore.cellError(id, columns.value[columnIndex]!.key) !== undefined,
         "",
         !isLast,
       );
@@ -1363,7 +1365,7 @@ function drawScrollbars(ctx: CanvasRenderingContext2D, colors: Palette): void {
   }
 }
 
-function drawNewLogsPill(ctx: CanvasRenderingContext2D, colors: Palette): void {
+function updatePillRect(ctx: CanvasRenderingContext2D, colors: Palette): void {
   pillRect = null;
   if (following.value || unseenIds.value.size === 0 || logsStore.loading) return;
   const targetLayout = layout.value;
@@ -1380,6 +1382,13 @@ function drawNewLogsPill(ctx: CanvasRenderingContext2D, colors: Palette): void {
     width,
     height,
   };
+}
+
+function drawNewLogsPill(ctx: CanvasRenderingContext2D, colors: Palette): void {
+  if (!pillRect) return;
+  const count = String(unseenIds.value.size);
+  const height = pillRect.height;
+  ctx.font = `600 12px ${colors.uiFont}`;
   ctx.save();
   ctx.shadowColor = "rgba(0, 0, 0, 0.2)";
   ctx.shadowBlur = 8;
@@ -1416,6 +1425,8 @@ function drawCanvas(): void {
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, viewportWidth.value, viewportHeight.value);
   const colors = palette();
+  updatePillRect(ctx, colors);
+  updateHover();
   ctx.fillStyle = colors.app;
   ctx.fillRect(0, 0, viewportWidth.value, viewportHeight.value);
   drawRows(ctx, colors);
@@ -1424,7 +1435,7 @@ function drawCanvas(): void {
   drawScrollbars(ctx, colors);
 }
 
-function canvasPoint(event: MouseEvent | PointerEvent): { x: number; y: number } {
+function canvasPoint(event: Pick<MouseEvent, "clientX" | "clientY">): { x: number; y: number } {
   const rect = canvas.value?.getBoundingClientRect();
   return {
     x: rect ? event.clientX - rect.left : 0,
@@ -1433,6 +1444,7 @@ function canvasPoint(event: MouseEvent | PointerEvent): { x: number; y: number }
 }
 
 function hitTest(x: number, y: number): HitTarget | null {
+  if (x < 0 || y < 0 || x >= viewportWidth.value || y >= viewportHeight.value) return null;
   const targetLayout = layout.value;
   if (pointInRect(x, y, pillRect)) return { type: "pill" };
 
@@ -1512,9 +1524,32 @@ function hitCursor(hit: HitTarget | null): string {
   return "default";
 }
 
+function rememberPointer(event: PointerEvent): void {
+  pointerPosition =
+    event.pointerType === "touch" || event.type === "pointercancel"
+      ? null
+      : { clientX: event.clientX, clientY: event.clientY };
+}
+
+/** Resolve the current target after scroll/layout updates, never anchor hover to a log ID. */
+function updateHover(): void {
+  let hit: HitTarget | null = null;
+  if (!columnDrag?.active && !panState) {
+    if (dragState) hit = { type: dragState.axis === "x" ? "horizontal-thumb" : "vertical-thumb" };
+    else if (pointerPosition && canvas.value) {
+      const point = canvasPoint(pointerPosition);
+      hit = hitTest(point.x, point.y);
+    }
+  }
+  if (JSON.stringify(hit) !== JSON.stringify(hoverHit.value)) hoverHit.value = hit;
+  if (canvas.value) canvas.value.style.cursor = columnDrag?.active ? "grabbing" : hitCursor(hit);
+}
+
 function onPointerMove(event: PointerEvent): void {
+  if (columnDrag && event.pointerId !== columnDrag.pointerId) return;
+  rememberPointer(event);
+  scheduleDraw();
   if (columnDrag) {
-    if (event.pointerId !== columnDrag.pointerId) return;
     if (!isCurrentColumnDrag(columnDrag)) {
       cancelColumnDrag();
       return;
@@ -1531,10 +1566,7 @@ function onPointerMove(event: PointerEvent): void {
         columns.value.map((_, index) => columnWidth(index)),
         point.x + scrollLeft.value - ID_COLUMN_WIDTH,
       );
-      hoverHit.value = null;
-      hoveredRow.value = null;
       if (canvas.value) canvas.value.style.cursor = "grabbing";
-      scheduleDraw();
     }
     return;
   }
@@ -1563,18 +1595,12 @@ function onPointerMove(event: PointerEvent): void {
     );
     return;
   }
-  const point = canvasPoint(event);
-  const hit = hitTest(point.x, point.y);
-  hoverHit.value = hit;
-  hoveredRow.value = hit?.type === "row" ? hit.rowIndex : null;
-  if (canvas.value) canvas.value.style.cursor = hitCursor(hit);
-  scheduleDraw();
 }
 
 function onPointerLeave(): void {
   if (dragState || columnDrag) return;
-  hoverHit.value = null;
-  hoveredRow.value = null;
+  pointerPosition = null;
+  updateHover();
   scheduleDraw();
 }
 
@@ -1610,6 +1636,8 @@ function jumpScrollbar(axis: "x" | "y", event: PointerEvent, thumb: Rect): void 
 
 function onPointerDown(event: PointerEvent): void {
   if (columnDrag) return;
+  rememberPointer(event);
+  scheduleDraw();
   if (event.button === 0) suppressColumnClick = false;
   const point = canvasPoint(event);
   const hit = hitTest(point.x, point.y);
@@ -1803,18 +1831,19 @@ watchEffect(() => {
     const row = logsStore.rowsById.get(id);
     if (row) {
       void row.updated_at;
-      for (const cell of row.cells) void cell;
+      for (const cell of row.cells.values()) {
+        void cell.value;
+        void cell.error;
+      }
     }
     for (let columnIndex = 0; columnIndex < columns.value.length; columnIndex += 1) {
-      void logsStore.cellError(id, columnIndex);
+      void logsStore.cellError(id, columns.value[columnIndex]!.key);
     }
     void proxyStore.isNetlogActive(logsStore.sessionId, id);
   }
   void appStore.theme;
   void logsStore.loading;
   void unseenIds.value.size;
-  void hoveredRow.value;
-  void hoverHit.value;
   void panelLogId.value;
   scheduleDraw();
 });
@@ -1854,6 +1883,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  pointerPosition = null;
   cancelColumnDrag();
   window.removeEventListener("keydown", onColumnDragKeyDown);
   resizeObserver?.disconnect();
@@ -1870,6 +1900,7 @@ onBeforeUnmount(() => {
         ref="canvas"
         class="lt-canvas"
         :title="headerTitle"
+        @pointerenter="onPointerMove"
         @pointermove="onPointerMove"
         @pointerleave="onPointerLeave"
         @pointerdown="onPointerDown"

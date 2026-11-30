@@ -6,6 +6,7 @@ import type { LogViewsRequest } from "../api/generated/LogViewsRequest";
 import type { ProxyStatus } from "../api/generated/ProxyStatus";
 import type { CaptureOutcome } from "../api/generated/CaptureOutcome";
 import type { Column } from "../api/generated/Column";
+import type { LogViewsPayload } from "../api/generated/LogViewsPayload";
 
 const backend = vi.hoisted(() => ({
   subscribeChanges: vi.fn(),
@@ -74,13 +75,13 @@ beforeEach(async () => {
     };
   });
   backend.getLogViews.mockImplementation(async (request: LogViewsRequest) => ({
-    columns: [],
+    columns: request.view?.columns ?? [],
     rows: request.logs.map(({ id }) => ({
       id,
       created_at: 1,
       updated_at: records.get(id) === "in_progress" ? 1 : 2,
       outcome: records.get(id) ?? "success",
-      cells: [],
+      cells: request.view?.columns.map(() => "") ?? [],
     })),
     exceptions: [],
   }));
@@ -99,6 +100,378 @@ afterEach(() => {
   proxyStore.applyStatus({ status: "stopped" });
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+function renderColumns(request: LogViewsRequest, timestamp = 2): LogViewsPayload {
+  const columns = request.view!.columns;
+  return {
+    columns,
+    rows: request.logs
+      .filter((log) => log.updated_at === undefined || log.updated_at < timestamp)
+      .map(({ id }) => ({
+        id,
+        created_at: 1,
+        updated_at: timestamp,
+        outcome: "success" as const,
+        cells: columns.map((column) =>
+          column.kind === "script" ? column.script_name : column.kind,
+        ),
+      })),
+    exceptions: [],
+  };
+}
+
+async function primeColumns(columns: Column[], ids = [1]): Promise<void> {
+  backend.getSessionView.mockResolvedValue({
+    session_id: 7,
+    columns,
+    filter: { option: null, input: "" },
+  });
+  backend.getLogViews.mockImplementation(async (request: LogViewsRequest) =>
+    renderColumns(request),
+  );
+  for (const id of ids) records.set(id, "success");
+  logs.applyColumns(columns);
+  logs.ids = ids;
+  logs.setViewportIds(ids);
+  await flush();
+  backend.getLogViews.mockClear();
+}
+
+const uri: Column = { kind: "uri", width: 140 };
+const method: Column = { kind: "method", width: 80 };
+const code: Column = { kind: "code", width: 60 };
+const script: Column = { kind: "script", script_name: "status", width: 100 };
+
+test("duplicate builtin and script columns share request evaluation and cached value/error records", async () => {
+  const columns = [uri, script, { ...uri, width: 200 }, { ...script, width: 150 }];
+  await primeColumns(columns);
+  expect(logs.row(1).cells.size).toBe(2);
+  expect(logs.row(1).cells.get("uri")?.value).toBe("uri");
+  expect(logs.row(1).cells.get("script:status")?.value).toBe("status");
+  logs.clearRows();
+  logs.setViewportIds([1]);
+  await flush();
+  expect(backend.getLogViews).toHaveBeenCalledWith(
+    expect.objectContaining({ view: { columns: [uri, script] } }),
+  );
+});
+
+test("layout reorder, resize and duplicate additions retain cached rows without log reads", async () => {
+  await primeColumns([uri, script]);
+  const cached = logs.rowsById.get(1);
+  logs.applyColumns([{ ...script, width: 200 }, uri, { ...uri, width: 70 }]);
+  logs.setViewportIds([1]);
+  await flush();
+  expect(logs.rowsById.get(1)).toBe(cached);
+  expect(backend.getLogViews).not.toHaveBeenCalled();
+});
+
+test("adding a column fetches only missing content without a conditional timestamp", async () => {
+  await primeColumns([uri, script]);
+  const previous = logs.row(1).cells.get("uri");
+  logs.applyColumns([uri, code, script]);
+  logs.setViewportIds([1]);
+  await flush();
+  expect(backend.getLogViews).toHaveBeenCalledTimes(1);
+  expect(backend.getLogViews).toHaveBeenCalledWith({
+    session_id: 7,
+    logs: [{ id: 1 }],
+    view: { columns: [code] },
+  });
+  expect(logs.row(1).cells.get("code")?.value).toBe("code");
+  expect(logs.row(1).cells.get("uri")).toBe(previous);
+});
+
+test("rows with different missing cells are grouped by missing column keys", async () => {
+  await primeColumns([uri, method], [2, 1]);
+  logs.row(1).cells.delete("uri");
+  logs.row(2).cells.delete("method");
+  logs.setViewportIds([2, 1]);
+  await flush();
+  expect(backend.getLogViews).toHaveBeenCalledTimes(2);
+  expect(backend.getLogViews).toHaveBeenCalledWith({
+    session_id: 7,
+    logs: [{ id: 1 }],
+    view: { columns: [uri] },
+  });
+  expect(backend.getLogViews).toHaveBeenCalledWith({
+    session_id: 7,
+    logs: [{ id: 2 }],
+    view: { columns: [method] },
+  });
+});
+
+test("a removed column is not requested by a group waiting behind another read", async () => {
+  await primeColumns([uri, code], [2, 1]);
+  logs.row(2).cells.delete("uri");
+  logs.row(1).cells.delete("code");
+  let complete!: () => void;
+  backend.getLogViews.mockImplementationOnce(
+    (request: LogViewsRequest) =>
+      new Promise((resolve) => {
+        complete = () => resolve(renderColumns(request));
+      }),
+  );
+  logs.setViewportIds([2, 1]);
+  await flush();
+  logs.applyColumns([uri]);
+  complete();
+  await flush();
+  expect(backend.getLogViews).toHaveBeenCalledTimes(1);
+  expect(logs.row(1).cells.has("code")).toBe(false);
+});
+
+test("removed content is reclaimed immediately after its last layout reference disappears", async () => {
+  await primeColumns([uri, script, { ...script, width: 200 }]);
+  logs.applyColumns([uri, script]);
+  expect(logs.row(1).cells.has("script:status")).toBe(true);
+  logs.applyColumns([uri]);
+  expect(logs.row(1).cells.has("script:status")).toBe(false);
+  logs.setViewportIds([1]);
+  await flush();
+  expect(backend.getLogViews).not.toHaveBeenCalled();
+  logs.applyColumns([uri, script]);
+  logs.setViewportIds([1]);
+  await flush();
+  expect(backend.getLogViews).toHaveBeenCalledWith(
+    expect.objectContaining({ view: { columns: [script] } }),
+  );
+});
+
+test("empty cells and failed script cells are cached rather than requested repeatedly", async () => {
+  await primeColumns([uri, script]);
+  logs.clearRows();
+  backend.getLogViews.mockImplementation(async (request: LogViewsRequest) => {
+    const payload = renderColumns(request);
+    payload.rows[0].cells = ["", ""];
+    payload.exceptions = [
+      { id: 1, column_index: 1, code: "column_script_error", message: "failed" },
+    ];
+    return payload;
+  });
+  logs.setViewportIds([1]);
+  await flush();
+  expect(logs.row(1).cells.get("uri")?.value).toBe("");
+  expect(logs.cellError(1, "script:status")).toBe("failed");
+  backend.getLogViews.mockClear();
+  logs.applyColumns([script, uri, { ...script, width: 200 }]);
+  logs.setViewportIds([1]);
+  await flush();
+  expect(logs.cellError(1, "script:status")).toBe("failed");
+  expect(backend.getLogViews).not.toHaveBeenCalled();
+  logs.applyColumns([uri]);
+  expect(logs.cellError(1, "script:status")).toBeUndefined();
+});
+
+test("named script changes preserve unrelated cell records and request only that script", async () => {
+  const other: Column = { kind: "script", script_name: "other", width: 100 };
+  await primeColumns([uri, script, other]);
+  const previousUri = logs.row(1).cells.get("uri");
+  const previousOther = logs.row(1).cells.get("script:other");
+  await emitChange({ resources: [{ kind: "column_scripts", names: ["status"] }] });
+  await flush();
+  expect(backend.getLogViews).toHaveBeenCalledWith({
+    session_id: 7,
+    logs: [{ id: 1 }],
+    view: { columns: [script] },
+  });
+  expect(logs.row(1).cells.get("uri")).toBe(previousUri);
+  expect(logs.row(1).cells.get("script:other")).toBe(previousOther);
+});
+
+test("in-flight responses are mapped by their request keys despite a layout reorder", async () => {
+  await primeColumns([uri, method]);
+  logs.clearRows();
+  let complete!: () => void;
+  backend.getLogViews.mockImplementationOnce(
+    (request: LogViewsRequest) =>
+      new Promise((resolve) => {
+        complete = () => resolve(renderColumns(request));
+      }),
+  );
+  logs.setViewportIds([1]);
+  await flush();
+  logs.applyColumns([method, uri]);
+  logs.setViewportIds([1]);
+  complete();
+  await flush();
+  expect(logs.row(1).cells.get("uri")?.value).toBe("uri");
+  expect(logs.row(1).cells.get("method")?.value).toBe("method");
+  expect(backend.getLogViews).toHaveBeenCalledTimes(1);
+});
+
+test("remove-and-readd cannot revive an old in-flight result for the same column key", async () => {
+  await primeColumns([script]);
+  logs.clearRows();
+  let complete!: () => void;
+  backend.getLogViews.mockImplementationOnce(
+    (request: LogViewsRequest) =>
+      new Promise((resolve) => {
+        complete = () => {
+          const payload = renderColumns(request);
+          payload.rows[0].cells = ["obsolete"];
+          resolve(payload);
+        };
+      }),
+  );
+  logs.setViewportIds([1]);
+  await flush();
+  logs.applyColumns([]);
+  logs.applyColumns([script]);
+  logs.setViewportIds([1]);
+  complete();
+  await flush();
+  expect(logs.row(1).cells.get("script:status")?.value).toBe("status");
+  expect(backend.getLogViews).toHaveBeenCalledTimes(2);
+});
+
+test("a new log timestamp invalidates old cells and fills the remaining visible columns", async () => {
+  await primeColumns([uri, method]);
+  backend.getLogViews.mockImplementation(async (request: LogViewsRequest) =>
+    renderColumns(request, 3),
+  );
+  logs.applyColumns([uri, method, code]);
+  logs.setViewportIds([1]);
+  await flush();
+  expect(logs.row(1).updated_at).toBe(3);
+  expect(logs.row(1).cells.size).toBe(3);
+  expect(backend.getLogViews).toHaveBeenCalledTimes(2);
+  expect(backend.getLogViews).toHaveBeenCalledWith({
+    session_id: 7,
+    logs: [{ id: 1 }],
+    view: { columns: [uri, method] },
+  });
+});
+
+test("script invalidation precedes an awaited view read and preserves valid cells in an old response", async () => {
+  await primeColumns([uri, script]);
+  logs.clearRows();
+  let completeView!: () => void;
+  backend.getSessionView.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        completeView = () =>
+          resolve({ session_id: 7, columns: [uri, script], filter: { option: null, input: "" } });
+      }),
+  );
+  let completeRows!: () => void;
+  backend.getLogViews.mockImplementationOnce(
+    (request: LogViewsRequest) =>
+      new Promise((resolve) => {
+        completeRows = () => {
+          const payload = renderColumns(request);
+          payload.rows[0].cells = ["uri", "obsolete"];
+          resolve(payload);
+        };
+      }),
+  );
+  logs.setViewportIds([1]);
+  await flush();
+  await emitChange({ resources: [{ kind: "column_scripts", names: ["status"] }] });
+  completeRows();
+  await flush();
+  expect(logs.row(1).cells.get("uri")?.value).toBe("uri");
+  expect(logs.row(1).cells.get("script:status")?.value).toBe("status");
+  expect(backend.getLogViews).toHaveBeenCalledTimes(2);
+  expect(backend.getLogViews).toHaveBeenLastCalledWith({
+    session_id: 7,
+    logs: [{ id: 1 }],
+    view: { columns: [script] },
+  });
+  completeView();
+  await flush();
+});
+
+test("a removed column cannot be resurrected by an in-flight response", async () => {
+  await primeColumns([uri, script]);
+  logs.clearRows();
+  let complete!: () => void;
+  backend.getLogViews.mockImplementationOnce(
+    (request: LogViewsRequest) =>
+      new Promise((resolve) => {
+        complete = () => resolve(renderColumns(request));
+      }),
+  );
+  logs.setViewportIds([1]);
+  await flush();
+  logs.applyColumns([uri]);
+  complete();
+  await flush();
+  expect([...logs.row(1).cells.keys()]).toEqual(["uri"]);
+  expect(backend.getLogViews).toHaveBeenCalledTimes(1);
+  logs.applyColumns([]);
+  expect(logs.row(1).cells.size).toBe(0);
+  await flush();
+  expect(backend.getLogViews).toHaveBeenCalledTimes(1);
+});
+
+test("polling uses a conditional timestamp only when every requested unique cell is cached", async () => {
+  await primeColumns([uri, { ...uri, width: 200 }]);
+  proxyStore.applyStatus(status({}, { 7: [1] }));
+  await logs.poll();
+  expect(backend.getLogViews).toHaveBeenLastCalledWith({
+    session_id: 7,
+    logs: [{ id: 1, updated_at: 2 }],
+    view: { columns: [uri] },
+  });
+  logs.row(1).cells.delete("uri");
+  await logs.poll();
+  expect(backend.getLogViews).toHaveBeenLastCalledWith({
+    session_id: 7,
+    logs: [{ id: 1 }],
+    view: { columns: [uri] },
+  });
+  expect(logs.row(1).cells.get("uri")?.value).toBe("uri");
+});
+
+test("full invalidation rejects old in-flight rows and rebuilds the current cells", async () => {
+  await primeColumns([uri, script]);
+  logs.clearRows();
+  let complete!: () => void;
+  backend.getLogViews.mockImplementationOnce(
+    (request: LogViewsRequest) =>
+      new Promise((resolve) => {
+        complete = () => {
+          const payload = renderColumns(request);
+          payload.rows[0].cells = ["old", "old"];
+          resolve(payload);
+        };
+      }),
+  );
+  logs.setViewportIds([1]);
+  await flush();
+  await emitChange({ resources: [{ kind: "all" }] });
+  complete();
+  await flush();
+  expect(logs.row(1).cells.get("uri")?.value).toBe("uri");
+  expect(logs.row(1).cells.get("script:status")?.value).toBe("status");
+});
+
+test("row LRU capacity, visible/active protection and 200-row request batches are preserved", async () => {
+  await primeColumns([uri], [2, 1]);
+  logs.setViewportIds([2]);
+  proxyStore.applyStatus(status({}, { 7: [1] }));
+  logs.ids = Array.from({ length: 5002 }, (_, index) => 5002 - index);
+  await logs.finalize([...logs.ids].reverse());
+  expect(logs.rowsById.size).toBe(5000);
+  expect(logs.rowsById.has(1)).toBe(true);
+  expect(logs.rowsById.has(2)).toBe(true);
+  expect(logs.rowsById.has(3)).toBe(false);
+  expect(logs.rowsById.has(4)).toBe(false);
+  expect(backend.getLogViews.mock.calls.every(([request]) => request.logs.length <= 200)).toBe(
+    true,
+  );
+});
+
+test("older log responses cannot overwrite newer cached metadata or cells", async () => {
+  await primeColumns([uri]);
+  backend.getLogViews.mockImplementation(async (request: LogViewsRequest) =>
+    renderColumns(request, 1),
+  );
+  await logs.finalize([1]);
+  expect(logs.row(1).updated_at).toBe(2);
+  expect(logs.row(1).cells.get("uri")?.value).toBe("uri");
 });
 
 test("coalesced short requests are discovered with an empty active list and no active Session", async () => {
@@ -208,14 +581,14 @@ test("column script changes refresh cached visible cells without changing log ti
   }));
   logs.setViewportIds([1]);
   await flush();
-  expect(logs.row(1).cells).toEqual(["old"]);
+  expect(logs.row(1).cells.get("script:business/status")?.value).toBe("old");
   backend.getLogViews.mockClear();
   value = "new";
   await emitChange({
     resources: [{ kind: "column_scripts", names: ["business/status"] }, { kind: "session_view" }],
   });
   await flush();
-  expect(logs.row(1).cells).toEqual(["new"]);
+  expect(logs.row(1).cells.get("script:business/status")?.value).toBe("new");
   expect(backend.getLogViews).toHaveBeenCalledWith(expect.objectContaining({ logs: [{ id: 1 }] }));
   expect(backend.getLogIds).not.toHaveBeenCalled();
 });
@@ -330,7 +703,7 @@ test("column invalidation discards a response rendered before the script changed
     exceptions: [],
   });
   await flush();
-  expect(logs.row(2).cells).toEqual(["new"]);
+  expect(logs.row(2).cells.get("script:status")?.value).toBe("new");
 });
 
 test("discarded records advance discovery without keeping idle polling alive", async () => {

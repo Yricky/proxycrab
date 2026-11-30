@@ -16,6 +16,33 @@ ProxyCrab syntax-checks every saved script and runs it in a fresh sandbox.
 Do not depend on filesystem or process APIs. Upload immutable workspace Assets through the
 management HTTP API and resolve them in interceptors with `get_asset(id)`.
 
+## Standard pseudorandom numbers
+
+The Lua 5.4 `math` library remains available in the sandbox, including:
+
+| API | Result |
+| --- | --- |
+| `math.random()` | Pseudorandom number in `[0, 1)` |
+| `math.random(n)` | Integer in `[1, n]` |
+| `math.random(m, n)` | Integer in the inclusive range `[m, n]` |
+| `math.random(0)` | Integer using all bits of a Lua integer |
+| `math.randomseed(x, y?)` | Seed the generator; `y` defaults to zero. Identical seeds reproduce a sequence. With no arguments Lua chooses its seeds. |
+
+These are standard **pseudorandom**, not cryptographic random APIs. Do not use them for passwords,
+API keys or security tokens. `os.time` is unavailable because the `os` library is disabled.
+For repeatable per-capture values, explicitly seed from capture data:
+
+```lua
+math.randomseed(entry.id, 0)
+return math.random(1, 1000)
+```
+
+The main table shares cached results between duplicate columns referencing the same saved script,
+including scripts using `math.random`. Moving/resizing columns does not rerun the script. A missing
+cache entry, changed capture or script invalidation can recalculate it, so an unseeded random value
+is not guaranteed to remain stable. Direct `logs/views` queries still evaluate their requested
+columns separately; inline `script_content` columns remain independent.
+
 ## Script display names
 
 All six script kinds (custom columns, filters, routing, request interceptors, response

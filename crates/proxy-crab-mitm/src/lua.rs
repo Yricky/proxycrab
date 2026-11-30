@@ -2704,6 +2704,32 @@ mod tests {
     }
 
     #[test]
+    fn sandbox_exposes_seedable_lua54_pseudorandom_functions() {
+        assert!(evaluate_filter(
+            r#"assert(type(math.random) == 'function' and type(math.randomseed) == 'function')
+               math.randomseed(123, 456)
+               local unit, integer, range, full = math.random(), math.random(10), math.random(-3, 3), math.random(0)
+               math.randomseed(123, 456)
+               return unit >= 0 and unit < 1 and integer >= 1 and integer <= 10
+                  and range >= -3 and range <= 3 and math.type(full) == 'integer'
+                  and unit == math.random() and integer == math.random(10)
+                  and range == math.random(-3, 3) and full == math.random(0)
+                  and os == nil and io == nil"#,
+            "",
+            &entry(),
+        ).unwrap());
+        let evaluator = ColumnEvaluator::new(
+            include_str!("../../../skills/proxycrab/evals/fixtures/test-random.lua"),
+            "seeded",
+        )
+        .unwrap();
+        assert_eq!(
+            evaluator.evaluate(&entry()).unwrap(),
+            evaluator.evaluate(&entry()).unwrap()
+        );
+    }
+
+    #[test]
     fn base64_module_supports_standard_url_safe_and_binary_round_trips() {
         let entry = entry();
         assert_eq!(

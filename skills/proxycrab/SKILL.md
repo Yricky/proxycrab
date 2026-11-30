@@ -111,6 +111,14 @@ including historical captures. Unrelated columns retain their cache. Shared view
 invalidations over SSE; reconnection triggers a full refresh without exposing script source. Verify API results by rendering the same
 capture without `updated_at`; capture timestamps do not change when a script is edited.
 
+The main table caches results by column content identity, not position: duplicate builtin/saved-script
+columns share values and errors while retaining independent widths. Reorder/resize does not rerun
+columns; adding new content fetches only missing keys, and removing its last reference immediately
+reclaims cached cells. A named script change invalidates only that script's cells, not unrelated
+content or row metadata. Duplicate random-script columns therefore show the same cached result.
+Standard Lua `math.random`/`math.randomseed` are available but are not cryptographic random APIs; see
+`references/lua-api.md#standard-pseudorandom-numbers`. Direct inline query columns remain independent.
+
 Share defaults are enforced by the backend. New shares with an omitted redaction field inherit
 local dynamically. Keys bound to a script must omit the field and shares follow their Key binding;
 unconfigured Keys must also omit it. Only a Key explicitly bound to `""` may supply a share policy.

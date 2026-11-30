@@ -945,6 +945,14 @@ The main management UI saves header drag ordering through this same operation. S
 observe the owner's saved order but cannot save or locally drag-reorder columns: their Backend has
 no `replaceSessionView` method. Reordering columns does not change capture row sorting.
 
+The frontend caches row metadata and keyed cell values/errors independently of layout. Duplicate
+builtin or saved-script columns share a cached result and are deduplicated in UI read requests.
+Reorder/resize does not reread logs; new content requests only missing keys, without `updated_at`
+(the conditional shortcut could otherwise omit an unchanged row). Removing the last reference
+reclaims that content immediately. Request snapshots map response indices to stable keys even if
+headers move while a read is in flight. The HTTP payload remains positional, and direct requests
+with repeated or inline columns still execute each requested column separately.
+
 Example replacement:
 
 ```json
@@ -992,8 +1000,10 @@ Script names cannot be changed. Successful create/update/delete returns `{}`.
 
 Successful HTTP and desktop column-script writes notify open views through the same change event:
 `{resources:[{kind:"column_scripts",names:["correlation-id"]},{kind:"session_view"}]}`.
-Views referencing those names invalidate cached row values and recalculate visible rows even when
-capture timestamps are unchanged; unrelated column changes preserve cached rows. Filters depending
+Views referencing those names invalidate only the matching keyed cells and recalculate visible
+values even when capture timestamps are unchanged. Unrelated cells, row metadata and LRU entries
+are retained; per-column generations reject obsolete in-flight results, including after removal and
+readdition of the same column. Filters depending
 on a changed column are re-evaluated. Shared viewers receive named invalidations over SSE,
 including source-only edits without exposing the source. No page reload or proxy restart is required.
 To verify a value through the API, render the same capture with `logs:[{id:42}]` and omit its
