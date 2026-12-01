@@ -65,7 +65,7 @@ Create a read-only link for a Session so recipients can browse the traffic in a 
 The share page supports:
 
 - Live updates for new requests and completion status.
-- Independent filtering, sorting and detail views.
+- Independent filtering, sorting, local column resizing and detail views; no column configuration mutation controls.
 - Deep links that focus a specific request.
 - WebSocket messages, historical interceptor results and snapshots.
 - Body downloads and HAR export.
@@ -123,7 +123,7 @@ return data and data.code or nil
 
 Handy for cases like "HTTP 200, but the business operation failed" — also works for order IDs, request identifiers or business states.
 
-Each Session keeps its own column config and filter conditions.
+Each Session keeps its own column config and filter conditions. Right-click a cell and choose **Use as filter** to immediately apply a plain-text contains filter for that column. Available for built-in filterable columns and custom columns, but not ID or timestamp columns. Shared viewers apply it locally only. A small single-line menu hint shows the log ID and cell content, with overflow ellipsized.
 
 ![Business custom columns: filtering failed settlement requests by error code among HTTP 200s](docs/images/custom-columns.png)
 

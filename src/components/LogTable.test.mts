@@ -3,33 +3,19 @@ import { renderToString } from "vue/server-renderer";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Column } from "../api/generated/Column";
 import type { LogsStore } from "../stores/logs";
+import type { LogTableActions } from "./log-table-actions";
+import type { Script } from "../api/types";
 
-const { backend, openMenuAt, reportError } = vi.hoisted(() => ({
-  backend: {
-    getSessionView: vi.fn(),
-    replaceSessionView: vi.fn() as ReturnType<typeof vi.fn> | undefined,
-    listColumnScripts: vi.fn(),
-  },
-  openMenuAt: vi.fn(),
-  reportError: vi.fn(),
-}));
-vi.mock("../api", () => ({ useBackend: () => backend }));
+const { reportError } = vi.hoisted(() => ({ reportError: vi.fn() }));
 vi.mock("../stores/app", () => ({ appStore: {}, reportError }));
 vi.mock("../stores/proxy", () => ({ proxyStore: { isNetlogActive: () => false } }));
-vi.mock("../stores/sessions", () => ({ sessionsStore: {} }));
-vi.mock("../stores/dialog", () => ({
-  openMenuAt,
-  openContextMenu: vi.fn(),
-  confirmDialog: vi.fn(),
-}));
-vi.mock("../windows/launcher", () => ({ openColumnManager: vi.fn(), openLogDetail: vi.fn() }));
-vi.mock("../windows/LogDetailWindow.vue", () => ({ default: { render: () => null } }));
 import LogTable from "./LogTable.vue";
 
 let saved: Column[];
 let logs: LogsStore;
 let view: any;
 let captured: Set<number>;
+let actions: LogTableActions & Record<string, ReturnType<typeof vi.fn>>;
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -49,12 +35,14 @@ beforeEach(() => {
     { kind: "script", script_name: "business/status", width: 100 },
     { kind: "code", width: 60 },
   ];
-  backend.getSessionView.mockImplementation(async () => ({ columns: saved }));
-  backend.replaceSessionView = vi.fn(async (_sessionId, payload) => {
-    saved = payload.columns;
-    return { columns: saved };
-  });
-  backend.listColumnScripts.mockResolvedValue([]);
+  actions = {
+    columnMenu: vi.fn(),
+    addColumnMenu: vi.fn(),
+    cellMenu: vi.fn(),
+    rowClick: vi.fn(),
+    saveColumns: vi.fn(async () => undefined),
+    saveColumnWidth: vi.fn(async () => undefined),
+  };
   logs = reactive({
     sessionId: 7,
     columns: [...saved],
@@ -72,9 +60,7 @@ beforeEach(() => {
       cells: new Map(),
     }),
     cellError: vi.fn(),
-    syncSessionView: vi.fn(async () => {
-      logs.columns = saved;
-    }),
+    syncSessionView: vi.fn(),
   }) as unknown as LogsStore;
   captured = new Set();
 });
@@ -86,8 +72,12 @@ afterEach(() => {
   view = undefined;
 });
 
-async function mount() {
-  const app = createSSRApp(LogTable, { logs });
+async function mount(options: { actions?: LogTableActions | null; columnScripts?: Script[] } = {}) {
+  const app = createSSRApp(LogTable, {
+    logs,
+    actions: options.actions === null ? undefined : (options.actions ?? actions),
+    columnScripts: options.columnScripts,
+  });
   app.mixin({
     created() {
       if (this.$options.__name === "LogTable") view = this.$.setupState;
@@ -203,14 +193,12 @@ test.each([
     view.updateHover();
     expect(view.hoveredRow).toBe(scenario.oldIndex);
     expect(logs.sortedIds[view.hoveredRow]).toBe(scenario.oldId);
-    view.panelLogId = scenario.oldId;
     const next = [...ids, 101];
     Object.assign(logs, { sortedIds: scenario.descending ? next.reverse() : next });
     view.setScrollOffsets(0, scenario.after);
     view.updateHover();
     expect(view.hoveredRow).toBe(scenario.newIndex);
     expect(logs.sortedIds[view.hoveredRow]).toBe(scenario.newId);
-    expect(view.panelLogId).toBe(scenario.oldId);
   },
 );
 
@@ -231,6 +219,63 @@ test("painting recomputes the hovered row after scrolling without a pointer even
     { color: "blue", y: 54, height: 26 },
   ]);
   expect(view.hoveredRow).toBe(22);
+});
+
+test("leaving repaints to clear hover even when the preceding frame was clean", async () => {
+  await mount();
+  logs.sortedIds = [3, 2, 1];
+  const fills = mockCanvasDrawing();
+  const event = pointer(100, { clientY: 65 });
+  const paintFrame = () => vi.mocked(window.requestAnimationFrame).mock.lastCall![0](0);
+  view.onPointerMove(event);
+  await flush();
+  paintFrame();
+  expect(fills.filter((fill) => fill.color === "blue")).toEqual([
+    { color: "blue", y: 54, height: 26 },
+  ]);
+  fills.length = 0;
+  view.onPointerMove(event);
+  paintFrame();
+  expect(fills).toEqual([]);
+  view.onPointerLeave();
+  paintFrame();
+  expect(view.hoverHit).toBeNull();
+  expect(fills.length).toBeGreaterThan(0);
+  expect(fills.filter((fill) => fill.color === "blue")).toEqual([]);
+});
+
+/** 记录 fillText 调用的 (x, text)，用于断言横向滚动后的内容偏移。 */
+function recordText() {
+  mockCanvasDrawing();
+  const texts: Array<{ x: number; text: string }> = [];
+  const ctx = new Proxy(
+    { measureText: () => ({ width: 20 }), fillText: (text: string, x: number) => texts.push({ x, text }) },
+    { get: (target: any, key) => (key in target ? target[key] : () => {}) },
+  );
+  view.canvas.getContext = () => ctx;
+  return texts;
+}
+
+test("cell text scrolls horizontally together with the grid", async () => {
+  await mount();
+  Object.assign(logs, { sortedIds: [1] });
+  logs.row = (id: number) => ({
+    id,
+    created_at: 1,
+    updated_at: 1,
+    outcome: "success",
+    cells: new Map([["method", { value: "GET" }], ["uri", { value: "/a" }]]),
+  });
+  view.viewportWidth = 240;
+  const texts = recordText();
+  view.setScrollOffsets(100, 0);
+  view.drawCanvas();
+  // ID 列（58px）已完全滚出可视区；method 列部分可见，uri 列从 x=38 开始；表头在其后绘制。
+  expect(texts.slice(0, 3)).toEqual([
+    { x: -34, text: "GET" },
+    { x: 46, text: "/a" },
+    { x: 186, text: "…" },
+  ]);
 });
 
 test("pill hit testing uses the current paint geometry rather than the preceding frame", async () => {
@@ -268,7 +313,7 @@ test("clicks hit current rows rather than the prior hover target", async () => {
   expect(logs.sortedIds[view.hoveredRow]).toBe(2);
   Object.assign(logs, { sortedIds: [4, 3, 2, 1] });
   view.onCanvasClick(event);
-  expect(view.panelLogId).toBe(3);
+  expect(actions.rowClick).toHaveBeenCalledWith({ id: 3 });
 });
 
 test("hover uses current Canvas client geometry and clears outside its bounds", async () => {
@@ -295,7 +340,9 @@ test("hover uses current Canvas client geometry and clears outside its bounds", 
 });
 
 test("hover re-hits current cell/header widths and does not replace unchanged targets or schedule frames", async () => {
-  await mount();
+  await mount({
+    columnScripts: [{ name: "business/status", content: "return 1", display_name: "Status" }],
+  });
   Object.assign(logs, { sortedIds: [1] });
   view.onPointerMove(pointer(200, { clientY: 40 }));
   view.updateHover();
@@ -316,7 +363,6 @@ test("hover re-hits current cell/header widths and does not replace unchanged ta
   view.updateHover();
   expect(view.hoverHit).toEqual({ type: "header-column", index: 1 });
   view.viewportWidth = 240;
-  view.columnScripts = [{ name: "business/status", content: "return 1", display_name: "Status" }];
   view.onPointerMove(pointer(200));
   view.updateHover();
   expect(view.headerTitle).toBeUndefined();
@@ -366,25 +412,19 @@ test("active column and scrollbar drags suppress row hover and preserve grabbing
   expect(view.canvas.style.cursor).toBe("pointer");
 });
 
-test("drag saves ordered server column objects and widths, without sorting rows or opening a menu", async () => {
+test("drag hands the insertion to saveColumns without sorting rows or opening a menu", async () => {
   await mount();
-  const original = [...saved];
   drag();
   expect(captured.has(1)).toBe(true);
   expect(view.canvas.style.cursor).toBe("grabbing");
-  expect(backend.replaceSessionView).not.toHaveBeenCalled();
-  // A concurrent width-only change must be retained rather than overwritten by the gesture snapshot.
-  saved = saved.map((column, index) => (index === 0 ? { ...column, width: 95 } : column));
+  expect(actions.saveColumns).not.toHaveBeenCalled();
   view.onPointerUp(pointer(420));
   view.onCanvasClick(pointer(420));
   await flush();
-  expect(backend.replaceSessionView).toHaveBeenCalledWith(7, {
-    columns: [original[1], original[2], original[3], { ...original[0], width: 95 }],
-  });
-  expect(logs.columns).toEqual(saved);
+  expect(actions.saveColumns).toHaveBeenCalledWith({ from: 0, insertion: 4 });
   expect(logs.sortDesc).toBe(true);
   expect(captured.size).toBe(0);
-  expect(openMenuAt).not.toHaveBeenCalled();
+  expect(actions.columnMenu).not.toHaveBeenCalled();
 });
 
 test("a sub-threshold move remains a header click and opens the existing menu", async () => {
@@ -393,8 +433,9 @@ test("a sub-threshold move remains a header click and opens the existing menu", 
   view.onPointerUp(pointer(106));
   view.onCanvasClick(pointer(106));
   await flush();
-  expect(backend.replaceSessionView).not.toHaveBeenCalled();
-  expect(openMenuAt).toHaveBeenCalledTimes(1);
+  expect(actions.saveColumns).not.toHaveBeenCalled();
+  expect(actions.columnMenu).toHaveBeenCalledTimes(1);
+  expect(actions.columnMenu).toHaveBeenCalledWith({ index: 0, anchor: { x: 58, y: 32 } });
 });
 
 test("cancelled drags suppress the release click even after a delay, without swallowing a fresh click", async () => {
@@ -406,12 +447,12 @@ test("cancelled drags suppress the release click even after a delay, without swa
   await vi.advanceTimersByTimeAsync(30);
   view.onCanvasClick(pointer(420));
   await flush();
-  expect(openMenuAt).not.toHaveBeenCalled();
+  expect(actions.columnMenu).not.toHaveBeenCalled();
   view.onPointerDown(pointer(100));
   view.onPointerUp(pointer(100));
   view.onCanvasClick(pointer(100));
   await flush();
-  expect(openMenuAt).toHaveBeenCalledTimes(1);
+  expect(actions.columnMenu).toHaveBeenCalledTimes(1);
 });
 
 test("dragging within the original insertion slots is a no-op", async () => {
@@ -419,8 +460,7 @@ test("dragging within the original insertion slots is a no-op", async () => {
   drag(100, 120);
   view.onPointerUp(pointer(120));
   await flush();
-  expect(backend.getSessionView).not.toHaveBeenCalled();
-  expect(backend.replaceSessionView).not.toHaveBeenCalled();
+  expect(actions.saveColumns).not.toHaveBeenCalled();
 });
 
 test("ID and add-column headers and secondary mouse buttons cannot start reordering", async () => {
@@ -431,24 +471,33 @@ test("ID and add-column headers and secondary mouse buttons cannot start reorder
     view.onPointerUp(pointer(420));
   }
   await flush();
-  expect(backend.replaceSessionView).not.toHaveBeenCalled();
+  expect(actions.saveColumns).not.toHaveBeenCalled();
 });
 
-test("readonly backends cannot reorder but retain local width adjustment", async () => {
-  backend.replaceSessionView = undefined;
-  await mount();
-  drag();
-  view.onPointerUp(pointer(420));
-  expect(captured.size).toBe(0);
-  view.onPointerDown(pointer(138));
-  const move = new Event("pointermove");
-  Object.assign(move, { clientX: 158 });
-  window.dispatchEvent(move);
-  window.dispatchEvent(new Event("pointerup"));
-  await flush();
-  expect(view.columnWidth(0)).toBe(100);
-  expect(backend.getSessionView).not.toHaveBeenCalled();
-});
+test.each([true, false])(
+  "without column mutation actions menus/reordering are unavailable and resize stays local (persist=%s)",
+  async (persist) => {
+    await mount({ actions: persist ? { saveColumnWidth: actions.saveColumnWidth } : {} });
+    expect(view.hasColumnMenu).toBe(false);
+    expect(view.hasAddColumn).toBe(false);
+    expect(view.hitTest(470, 14)).toBeNull();
+    view.onCanvasClick(pointer(100));
+    expect(actions.columnMenu).not.toHaveBeenCalled();
+    drag();
+    view.onPointerUp(pointer(420));
+    expect(captured.size).toBe(0);
+    expect(actions.saveColumns).not.toHaveBeenCalled();
+    view.onPointerDown(pointer(138));
+    const move = new Event("pointermove");
+    Object.assign(move, { clientX: 158 });
+    window.dispatchEvent(move);
+    window.dispatchEvent(new Event("pointerup"));
+    await flush();
+    expect(view.columnWidth(0)).toBe(100);
+    if (persist) expect(actions.saveColumnWidth).toHaveBeenCalledWith(0, 100);
+    else expect(actions.saveColumnWidth).not.toHaveBeenCalled();
+  },
+);
 
 test("duplicate columns share content keys but resize independently", async () => {
   saved = [
@@ -465,7 +514,7 @@ test("duplicate columns share content keys but resize independently", async () =
   expect(view.columnWidth(1)).toBe(200);
   window.dispatchEvent(new Event("pointerup"));
   await flush();
-  expect(saved.map((column) => column.width)).toEqual([160, 200]);
+  expect(actions.saveColumnWidth).toHaveBeenCalledWith(0, 160);
   const row = {
     id: 1,
     created_at: 1,
@@ -493,7 +542,7 @@ test.each(["pointercancel", "capture", "escape", "outside"])(
       );
     await flush();
     expect(captured.size).toBe(0);
-    expect(backend.replaceSessionView).not.toHaveBeenCalled();
+    expect(actions.saveColumns).not.toHaveBeenCalled();
   },
 );
 
@@ -505,39 +554,18 @@ test.each(["session", "columns"])("changing %s during a drag cancels it", async 
   view.onPointerUp(pointer(420));
   await flush();
   expect(captured.size).toBe(0);
-  expect(backend.replaceSessionView).not.toHaveBeenCalled();
+  expect(actions.saveColumns).not.toHaveBeenCalled();
 });
 
-test("server-side column changes between press and save cannot be overwritten", async () => {
+test("a rejected save releases the saving lock so a fresh drag can start", async () => {
   await mount();
-  drag();
-  saved = [...saved].reverse();
-  view.onPointerUp(pointer(420));
-  await flush();
-  expect(backend.replaceSessionView).not.toHaveBeenCalled();
-  expect(reportError).toHaveBeenCalledWith(expect.any(Error), "保存列顺序失败");
-});
-
-test("a Session switch while saving skips synchronization of the newly selected Session", async () => {
-  await mount();
-  drag();
-  view.onPointerUp(pointer(420));
-  logs.sessionId = 8;
-  await flush();
-  expect(backend.replaceSessionView).toHaveBeenCalledWith(7, expect.anything());
-  expect(logs.syncSessionView).not.toHaveBeenCalled();
-});
-
-test("failed writes report the error and leave the displayed order unchanged", async () => {
-  await mount();
-  backend.replaceSessionView!.mockRejectedValueOnce(new Error("denied"));
-  const before = [...logs.columns];
+  actions.saveColumns.mockRejectedValueOnce(new Error("denied"));
   drag();
   view.onPointerUp(pointer(420));
   await flush();
-  expect(reportError).toHaveBeenCalledWith(expect.any(Error), "保存列顺序失败");
-  expect(logs.columns).toEqual(before);
   expect(captured.size).toBe(0);
+  drag();
+  expect(captured.has(1)).toBe(true);
 });
 
 test("edge animation scrolls horizontally while keeping vertical position and updates the insertion slot", async () => {
@@ -550,5 +578,5 @@ test("edge animation scrolls horizontally while keeping vertical position and up
   expect(view.scrollTop).toBe(0);
   view.onPointerUp(pointer(238));
   await flush();
-  expect(saved.map((column) => column.kind)).toEqual(["uri", "method", "script", "code"]);
+  expect(actions.saveColumns).toHaveBeenCalledWith({ from: 0, insertion: 2 });
 });

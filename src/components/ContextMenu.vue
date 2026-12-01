@@ -20,6 +20,7 @@ function run(item: MenuItem): void {
     >
       <ContextMenuList
         :items="contextMenuState.items"
+        :hint="contextMenuState.hint"
         :x="contextMenuState.x"
         :y="contextMenuState.y"
         @select="run"

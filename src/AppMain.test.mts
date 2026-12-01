@@ -27,6 +27,11 @@ vi.mock("./components/SessionSidebar.vue", () => ({ default: { render: () => nul
 vi.mock("./components/FilterBar.vue", () => ({ default: { render: () => null } }));
 vi.mock("./components/InterceptorPipeline.vue", () => ({ default: { render: () => null } }));
 vi.mock("./components/LogTable.vue", () => ({ default: { render: () => null } }));
+vi.mock("./components/LogDetailPanel.vue", () => ({ default: { render: () => null } }));
+vi.mock("./components/CellContentPopup.vue", () => ({ default: { render: () => null } }));
+vi.mock("./components/log-table-actions", () => ({
+  useLogTableActions: () => ({ actions: {}, columnScripts: [] }),
+}));
 vi.mock("./components/FloatingWindow.vue", () => ({ default: { render: () => null } }));
 vi.mock("./components/Toast.vue", () => ({ default: { render: () => null } }));
 vi.mock("./components/ConfirmDialog.vue", () => ({ default: { render: () => null } }));

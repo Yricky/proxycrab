@@ -10,6 +10,7 @@ import type { LogViewsPayload } from "../api/generated/LogViewsPayload";
 
 const backend = vi.hoisted(() => ({
   subscribeChanges: vi.fn(),
+  replaceSessionFilter: undefined as ReturnType<typeof vi.fn> | undefined,
   getSessionView: vi.fn(),
   getLogIds: vi.fn(),
   getLogViews: vi.fn(),
@@ -50,6 +51,7 @@ async function flush(): Promise<void> {
 
 beforeEach(async () => {
   vi.resetAllMocks();
+  backend.replaceSessionFilter = undefined;
   vi.useFakeTimers();
   vi.stubGlobal("window", Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
   backend.subscribeChanges.mockImplementation(async (handler) => {
@@ -142,6 +144,27 @@ const uri: Column = { kind: "uri", width: 140 };
 const method: Column = { kind: "method", width: 80 };
 const code: Column = { kind: "code", width: 60 };
 const script: Column = { kind: "script", script_name: "status", width: 100 };
+
+test.each([true, false])(
+  "applyFilter updates results and persists only with a write API (persist=%s)",
+  async (persist) => {
+    if (persist) backend.replaceSessionFilter = vi.fn(async () => undefined);
+    const filter = {
+      option: { kind: "column" as const, column: { kind: "uri" as const }, regex: false },
+      input: "/a.*[x]",
+    };
+    logs.ids = [2, 1];
+    backend.getLogIds.mockResolvedValue({ matched_ids: [2], in_progress_ids: [] });
+    expect(await logs.applyFilter(filter)).toBe(true);
+    expect(logs.appliedFilter).toEqual(filter);
+    expect(logs.sortedIds).toEqual([2]);
+    expect(backend.getLogIds).toHaveBeenCalledWith(
+      expect.objectContaining({ session_id: 7, filter }),
+    );
+    if (persist) expect(backend.replaceSessionFilter).toHaveBeenCalledExactlyOnceWith(7, filter);
+    else expect(backend.replaceSessionFilter).toBeUndefined();
+  },
+);
 
 test("duplicate builtin and script columns share request evaluation and cached value/error records", async () => {
   const columns = [uri, script, { ...uri, width: 200 }, { ...script, width: 150 }];

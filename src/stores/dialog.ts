@@ -73,6 +73,7 @@ interface ContextMenuState {
   x: number;
   y: number;
   items: MenuItem[];
+  hint: string;
 }
 
 export const contextMenuState = reactive<ContextMenuState>({
@@ -80,21 +81,23 @@ export const contextMenuState = reactive<ContextMenuState>({
   x: 0,
   y: 0,
   items: [],
+  hint: "",
 });
 
-function showContextMenu(x: number, y: number, items: MenuItem[]): void {
+function showContextMenu(x: number, y: number, items: MenuItem[], hint = ""): void {
   const width = 180;
-  const height = Math.min(items.length * 32 + 12, window.innerHeight - 16);
+  const height = Math.min(items.length * 32 + 12 + (hint ? 24 : 0), window.innerHeight - 16);
   contextMenuState.x = Math.max(8, Math.min(x, window.innerWidth - width - 8));
   contextMenuState.y = Math.max(8, Math.min(y, window.innerHeight - height - 8));
   contextMenuState.items = items;
+  contextMenuState.hint = hint;
   contextMenuState.visible = true;
 }
 
-export function openContextMenu(event: MouseEvent, items: MenuItem[]): void {
+export function openContextMenu(event: MouseEvent, items: MenuItem[], hint = ""): void {
   event.preventDefault();
   event.stopPropagation();
-  showContextMenu(event.clientX, event.clientY, items);
+  showContextMenu(event.clientX, event.clientY, items, hint);
 }
 
 export function openMenuAt(x: number, y: number, items: MenuItem[]): void {
@@ -108,4 +111,23 @@ export function openDropdownMenu(anchor: HTMLElement, items: MenuItem[]): void {
 
 export function closeContextMenu(): void {
   contextMenuState.visible = false;
+}
+
+/** 单元格完整内容弹层（展示完整内容）；由宿主全局渲染 CellContentPopup。 */
+export const cellPopupState = reactive<{ visible: boolean; text: string; x: number; y: number }>({
+  visible: false,
+  text: "",
+  x: 0,
+  y: 0,
+});
+
+export function openCellPopup(text: string, x: number, y: number): void {
+  cellPopupState.text = text;
+  cellPopupState.x = x;
+  cellPopupState.y = y;
+  cellPopupState.visible = true;
+}
+
+export function closeCellPopup(): void {
+  cellPopupState.visible = false;
 }

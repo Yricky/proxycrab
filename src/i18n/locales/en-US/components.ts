@@ -54,6 +54,7 @@ export default {
   "体积 {size} 超过自动加载限制": "{size} exceeds the auto-load limit",
   "体积 {size} 超过预览上限 {limit}，请下载后查看。":
     "{size} exceeds the preview limit of {limit}; download to view it.",
+  作为过滤条件: "Use as filter",
   "例如：本地脚本": "e.g. local script",
   保存: "Save",
   "保存中…": "Saving…",

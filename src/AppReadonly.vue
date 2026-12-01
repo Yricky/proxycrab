@@ -3,6 +3,9 @@ import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import InterceptorPipeline from "./components/InterceptorPipeline.vue";
 import FilterBar from "./components/FilterBar.vue";
 import LogTable from "./components/LogTable.vue";
+import LogDetailPanel from "./components/LogDetailPanel.vue";
+import CellContentPopup from "./components/CellContentPopup.vue";
+import { useLogTableActions, type LogTableActions } from "./components/log-table-actions";
 import FloatingWindow from "./components/FloatingWindow.vue";
 import Toast from "./components/Toast.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
@@ -20,6 +23,20 @@ const backend = useBackend();
 const logs = createLogsStore();
 const logTable = ref<InstanceType<typeof LogTable> | null>(null);
 
+// 底部详情面板按 log id 跟踪；再次点击已选中行则关闭。切换 Session 时关闭。
+const panelLogId = ref<number | null>(null);
+watch(
+  () => logs.sessionId,
+  () => (panelLogId.value = null),
+);
+const { actions: tableActions, columnScripts } = useLogTableActions(backend, logs);
+const logActions: LogTableActions = {
+  ...tableActions,
+  rowClick: ({ id }) => {
+    panelLogId.value = panelLogId.value === id ? null : id;
+  },
+};
+
 // 分享链接带 id 参数时，等日志加载出目标记录后聚焦一次（滚动 + 打开底部详情）。
 // 找不到（id 非法 / 不存在 / 被过滤隐藏）则静默忽略。
 let focused = false;
@@ -27,7 +44,10 @@ watch(
   [logTable, () => logs.loading, () => logs.sortedIds.length],
   () => {
     if (focused || props.focusLogId === undefined || logs.loading) return;
-    if (logTable.value?.focusLog(props.focusLogId)) focused = true;
+    if (logTable.value?.focusLog(props.focusLogId)) {
+      panelLogId.value = props.focusLogId;
+      focused = true;
+    }
   },
   { immediate: true },
 );
@@ -79,7 +99,18 @@ onBeforeUnmount(() => {
             :logs="logs"
           />
         </div>
-        <LogTable ref="logTable" :logs="logs" />
+        <LogTable
+          ref="logTable"
+          :logs="logs"
+          :actions="logActions"
+          :column-scripts="columnScripts"
+          :selected-log-id="panelLogId"
+        />
+        <LogDetailPanel
+          :session-id="logs.sessionId"
+          :log-id="panelLogId"
+          @close="panelLogId = null"
+        />
       </section>
     </div>
 
@@ -87,6 +118,7 @@ onBeforeUnmount(() => {
     <Toast />
     <ConfirmDialog />
     <ContextMenu />
+    <CellContentPopup />
   </div>
 </template>
 

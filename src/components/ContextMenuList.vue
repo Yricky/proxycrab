@@ -5,6 +5,7 @@ import type { MenuItem } from "../stores/dialog";
 
 const props = defineProps<{
   items: MenuItem[];
+  hint?: string;
   x: number;
   y: number;
   anchor?: DOMRect;
@@ -41,7 +42,7 @@ function run(item: MenuItem, event: MouseEvent): void {
 }
 
 watch(
-  () => [props.x, props.y, props.items],
+  () => [props.x, props.y, props.items, props.hint],
   async () => {
     submenu.value = null;
     await nextTick();
@@ -58,6 +59,7 @@ onMounted(layout);
     role="menu"
     :style="{ left: position.x + 'px', top: position.y + 'px' }"
   >
+    <div v-if="hint" class="ctx-hint" @click.stop>{{ hint }}</div>
     <div
       v-for="(item, i) in items"
       :key="i"
@@ -105,6 +107,17 @@ onMounted(layout);
   flex-direction: column;
   max-height: calc(100vh - 16px);
   overflow-y: auto;
+}
+.ctx-hint {
+  flex: none;
+  contain: inline-size;
+  padding: 4px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ctx-divider {
   height: 1px;

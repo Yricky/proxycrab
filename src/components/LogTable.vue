@@ -1,53 +1,40 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch, watchEffect } from "vue";
-import { useBackend } from "../api";
 import { t } from "../i18n";
 import type { CachedLogRow, LogsStore } from "../stores/logs";
-import { sessionsStore } from "../stores/sessions";
 import { proxyStore } from "../stores/proxy";
-import { appStore, reportError } from "../stores/app";
-import { openContextMenu, openMenuAt, confirmDialog, type MenuItem } from "../stores/dialog";
-import { openColumnManager, openLogDetail } from "../windows/launcher";
-import LogDetailWindow from "../windows/LogDetailWindow.vue";
-import CellContentPopup from "./CellContentPopup.vue";
+import { appStore } from "../stores/app";
+import type { LogTableActions } from "./log-table-actions";
 import type { Column } from "../api/generated/Column";
-import type { HttpApiChange } from "../api/generated/HttpApiChange";
-import { resourceKinds, useBackendChanges } from "../utils/api-changes";
 import { columnKey } from "../utils/column-key";
 import type { Script } from "../api/types";
-import { scriptLabel, scriptLabelFor, scriptTitle } from "../utils/script-label";
+import { scriptLabelFor, scriptTitle } from "../utils/script-label";
 import { isInactiveInProgress } from "../utils/capture-outcome";
-import { copyText as writeClipboardText } from "../utils/clipboard";
 import { formatDateTimeWithZone } from "../utils/format";
-import { buildSessionShareLinks } from "../utils/session-share";
 import {
   anchoredScrollTop,
   clamp,
   columnDragScrollDelta,
   columnInsertionIndex,
   fullyVisibleRowRange,
-  moveColumn,
   reconcileUnseenIds,
 } from "../utils/log-canvas";
-import {
-  Io5Checkmark,
-  Io5Close,
-  Io5CodeSlash,
-  Io5Copy,
-  Io5Create,
-  Io5Link,
-  Io5OpenOutline,
-  Io5Trash,
-} from "vue-icons-plus/io5";
-import { FiMaximize } from "vue-icons-plus/fi";
 
-const props = defineProps<{ logs: LogsStore }>();
+const props = defineProps<{
+  logs: LogsStore;
+  /** 宿主行为注入；未提供的能力对应入口不展示。 */
+  actions?: LogTableActions;
+  /** 脚本列的显示名 / 标题来源。 */
+  columnScripts?: Script[];
+  selectedLogId?: number | null;
+}>();
 // 实例由宿主组件（AppMain / AppReadonly）持有；同一实例贯穿本组件生命周期。
 const logsStore = props.logs;
 
-const backend = useBackend();
-// 分享后端没有 Session 写入接口，表格据此进入只读模式。
-const readonly = backend.replaceSessionView === undefined;
+const hasColumnMenu = computed(() => props.actions?.columnMenu !== undefined);
+const hasAddColumn = computed(() => props.actions?.addColumnMenu !== undefined);
+const canReorderColumns = computed(() => props.actions?.saveColumns !== undefined);
+const NO_SCRIPTS: Script[] = [];
 
 // 加载环形进度条：与 spinner 同尺寸（28px）、同配色，半径 12。
 const PROGRESS_CIRCUMFERENCE = 2 * Math.PI * 12;
@@ -64,7 +51,6 @@ const SCROLLBAR_SIZE = 8;
 const MIN_THUMB_SIZE = 28;
 const RESIZE_HIT_WIDTH = 7;
 
-const wrap = ref<HTMLElement | null>(null);
 const tableWrap = ref<HTMLElement | null>(null);
 const canvas = ref<HTMLCanvasElement | null>(null);
 const viewportWidth = ref(0);
@@ -79,11 +65,6 @@ const hoveredRow = computed(() => {
 let pointerPosition: Pick<MouseEvent, "clientX" | "clientY"> | null = null;
 const unseenIds = ref<Set<number>>(new Set());
 const following = ref(true);
-const cellPopup = ref<{ text: string; x: number; y: number } | null>(null);
-watch(
-  () => logsStore.sessionId,
-  () => (cellPopup.value = null),
-);
 
 /**
  * Local width overrides (layout index → px), separate from shared content keys. 有 Session 写入接口时
@@ -98,7 +79,7 @@ watch(
   { flush: "sync" },
 );
 
-const columnScripts = ref<Script[]>([]);
+const columnScripts = computed<Script[]>(() => props.columnScripts ?? NO_SCRIPTS);
 
 /** Keep stable keys separate from labels derived from script metadata. */
 type TableColumn = Column & { key: string; name: string };
@@ -133,7 +114,7 @@ function columnWidth(index: number): number {
 const totalWidth = computed(() =>
   columns.value.reduce(
     (sum, _, i) => sum + columnWidth(i),
-    ID_COLUMN_WIDTH + (readonly ? 0 : ADD_COLUMN_WIDTH),
+    ID_COLUMN_WIDTH + (hasAddColumn.value ? ADD_COLUMN_WIDTH : 0),
   ),
 );
 
@@ -187,356 +168,16 @@ function toggleSort(): void {
   logsStore.sortDesc = !logsStore.sortDesc;
 }
 
-function openRow(id: number): void {
-  const sessionId = logsStore.sessionId;
-  if (sessionId === null) return;
-  // 再次点击已选中行则关闭底部面板。
-  if (panelLogId.value === id) {
-    closePanel();
-    return;
-  }
-  openPanel(sessionId, id);
-}
-
-// ---------- bottom detail panel ----------
-
-const MIN_PANEL_HEIGHT = 160;
-const MIN_TABLE_HEIGHT = 120;
-
-/** 面板按 log id 跟踪，新日志插入导致行位移不影响展示内容。 */
-const panelSessionId = ref<number | null>(null);
-const panelLogId = ref<number | null>(null);
-/** 0 表示尚未初始化，首次打开时按容器高度 40% 计算。 */
-const panelHeight = ref(0);
-const panelDragging = ref(false);
-
-function closePanel(): void {
-  panelSessionId.value = null;
-  panelLogId.value = null;
-}
-
-function openPanel(sessionId: number, id: number): void {
-  panelSessionId.value = sessionId;
-  panelLogId.value = id;
-  if (panelHeight.value <= 0) {
-    panelHeight.value = Math.round((wrap.value?.clientHeight ?? 0) * 0.4);
-  }
-}
-
-/** 分享链接定位：滚动到目标行（尽量居中）并打开底部详情面板。 */
+/** 分享链接定位：滚动到目标行（尽量居中）；是否打开底部详情由宿主决定。 */
 function focusLog(id: number): boolean {
-  const sessionId = logsStore.sessionId;
-  if (sessionId === null) return false;
   const index = rowIds.value.indexOf(id);
   if (index < 0) return false;
   const target = index * ROW_HEIGHT - (layout.value.bodyHeight - ROW_HEIGHT) / 2;
   setScrollOffsets(scrollLeft.value, target);
-  openPanel(sessionId, id);
   return true;
 }
 
 defineExpose({ focusLog });
-
-function openPanelInWindow(): void {
-  if (panelSessionId.value === null || panelLogId.value === null) return;
-  openLogDetail(panelSessionId.value, panelLogId.value);
-  closePanel();
-}
-
-watch(() => logsStore.sessionId, closePanel);
-
-function maxPanelHeight(): number {
-  const container = wrap.value?.clientHeight ?? 0;
-  return Math.max(MIN_PANEL_HEIGHT, container - MIN_TABLE_HEIGHT);
-}
-
-function startPanelDrag(event: PointerEvent): void {
-  event.preventDefault();
-  panelDragging.value = true;
-  const startY = event.clientY;
-  const startHeight = panelHeight.value;
-  const onMove = (e: PointerEvent) => {
-    panelHeight.value = clamp(
-      startHeight + (startY - e.clientY),
-      MIN_PANEL_HEIGHT,
-      maxPanelHeight(),
-    );
-  };
-  const onUp = () => {
-    panelDragging.value = false;
-    window.removeEventListener("pointermove", onMove);
-    window.removeEventListener("pointerup", onUp);
-  };
-  window.addEventListener("pointermove", onMove);
-  window.addEventListener("pointerup", onUp);
-}
-
-async function copyCell(value: string): Promise<void> {
-  try {
-    await writeClipboardText(value);
-    appStore.toast(t("单元格内容已复制"), "success");
-  } catch (error) {
-    reportError(error, t("复制单元格失败"));
-  }
-}
-
-function showCellMenu(
-  event: MouseEvent,
-  value: string | null,
-  rowId: number,
-  anchor?: { x: number; y: number },
-): void {
-  const items: MenuItem[] = [];
-  if (value !== null) {
-    items.push({
-      label: t("复制"),
-      icon: Io5Copy,
-      action: () => void copyCell(value),
-    });
-    items.push({
-      label: t("展示完整内容"),
-      icon: FiMaximize,
-      action: () => {
-        cellPopup.value = {
-          text: value,
-          x: anchor?.x ?? event.clientX,
-          y: anchor?.y ?? event.clientY,
-        };
-      },
-    });
-  }
-  items.push({
-    label: t("复制聚焦到此行的分享链接"),
-    icon: Io5Link,
-    action: () => void copyFocusedShareLink(rowId),
-  });
-  openContextMenu(event, items);
-}
-
-/** 复制带 `id` 定位参数的分享链接；未分享时先弹窗确认开启分享。 */
-async function copyFocusedShareLink(id: number): Promise<void> {
-  // 分享页本身即为只读分享，直接基于当前 URL 设置聚焦 id。
-  if (readonly) {
-    const url = new URL(window.location.href);
-    url.searchParams.set("id", String(id));
-    try {
-      await writeClipboardText(url.toString());
-      appStore.toast(t("分享链接已复制"), "success");
-    } catch (error) {
-      reportError(error, t("复制分享链接失败"));
-    }
-    return;
-  }
-  const sessionId = logsStore.sessionId;
-  if (sessionId === null) return;
-  try {
-    const [current, status, addresses] = await Promise.all([
-      backend.getSessionShare(sessionId),
-      backend.getHttpServiceStatus(),
-      backend.listLocalIps?.() ?? [],
-    ]);
-    if (!status.running) {
-      appStore.toast(t("HTTP 服务未运行，无法生成分享链接"), "error");
-      return;
-    }
-    let share = current;
-    if (!share.enabled || !share.token) {
-      const confirmed = await confirmDialog({
-        title: t("开启 Session 分享"),
-        message: t("开启后，任何获得链接的人都可以只读查看此会话的抓包内容。"),
-        confirmText: t("开启并复制"),
-      });
-      if (!confirmed) return;
-      share = await backend.enableSessionShare(sessionId);
-    }
-    sessionsStore.updateShare(share);
-    const link = share.token
-      ? buildSessionShareLinks(addresses, status.port, share.token)[0]
-      : undefined;
-    if (!link) {
-      appStore.toast(t("暂无可用的本机地址，无法生成分享链接"), "error");
-      return;
-    }
-    const url = new URL(link);
-    url.searchParams.set("id", String(id));
-    await writeClipboardText(url.toString());
-    appStore.toast(t("分享链接已复制"), "success");
-  } catch (error) {
-    reportError(error, t("复制分享链接失败"));
-  }
-}
-
-// ---------- column menu ----------
-
-interface ColumnChoice {
-  title?: string;
-  key: string;
-  label?: string;
-  icon?: unknown;
-  defaultWidth: number;
-  create: (width: number) => Column;
-}
-
-const BUILTIN_COLUMN_CHOICES: ColumnChoice[] = [
-  {
-    key: "method",
-    defaultWidth: 80,
-    create: (width) => ({ kind: "method", width }),
-  },
-  {
-    key: "uri",
-    defaultWidth: 300,
-    create: (width) => ({ kind: "uri", width }),
-  },
-  {
-    key: "code",
-    defaultWidth: 50,
-    create: (width) => ({ kind: "code", width }),
-  },
-  {
-    key: "source",
-    defaultWidth: 130,
-    create: (width) => ({ kind: "source", width }),
-  },
-  {
-    key: "stage",
-    defaultWidth: 70,
-    create: (width) => ({ kind: "stage", width }),
-  },
-  {
-    key: "created_at",
-    defaultWidth: 200,
-    create: (width) => ({ kind: "created_at", width }),
-  },
-  {
-    key: "updated_at",
-    defaultWidth: 200,
-    create: (width) => ({ kind: "updated_at", width }),
-  },
-];
-
-async function refreshColumnScripts(): Promise<void> {
-  try {
-    columnScripts.value = await backend.listColumnScripts();
-  } catch (error) {
-    reportError(error, t("加载列脚本失败"));
-  }
-}
-
-function onScriptChange(change: HttpApiChange): void {
-  const resources = resourceKinds(change);
-  if (resources.includes("all") || resources.includes("column_scripts"))
-    void refreshColumnScripts();
-}
-
-async function columnChoices(): Promise<ColumnChoice[]> {
-  await refreshColumnScripts();
-  return [
-    ...BUILTIN_COLUMN_CHOICES,
-    ...columnScripts.value.map((script) => ({
-      key: `script:${script.name}`,
-      label: scriptLabel(script),
-      icon: Io5CodeSlash,
-      title: scriptTitle(script),
-      defaultWidth: 100,
-      create: (width: number): Column => ({
-        kind: "script",
-        script_name: script.name,
-        width,
-      }),
-    })),
-  ];
-}
-
-async function updateColumns(
-  update: (columns: Column[]) => Column[],
-  errorMessage: string,
-): Promise<void> {
-  const sessionId = logsStore.sessionId;
-  const replaceView = backend.replaceSessionView;
-  if (sessionId === null || !replaceView) return;
-  try {
-    const view = await backend.getSessionView(sessionId);
-    const next = update(view.columns);
-    if (next === view.columns) return;
-    await replaceView(sessionId, { columns: next });
-    if (logsStore.sessionId === sessionId) {
-      widthOverrides.value = {};
-      await logsStore.syncSessionView({ resources: [{ kind: "session_view" }] });
-    }
-  } catch (error) {
-    reportError(error, errorMessage);
-  }
-}
-
-function currentChoiceKey(index: number): string {
-  return columns.value[index]?.key ?? "";
-}
-
-async function showColumnMenu(index: number, x: number, y: number): Promise<void> {
-  const choices = await columnChoices();
-  const currentKey = currentChoiceKey(index);
-  const column = columns.value[index];
-  const items: MenuItem[] = [
-    ...(column?.kind === "script"
-      ? [
-          {
-            label: t("编辑脚本"),
-            icon: Io5Create,
-            action: () => openColumnManager(column.script_name, logsStore.sessionId),
-          },
-        ]
-      : []),
-    {
-      label: t("移除列"),
-      icon: Io5Trash,
-      danger: true,
-      dividerBefore: column?.kind === "script",
-      action: () => {
-        void updateColumns(
-          (viewColumns) => viewColumns.filter((_, itemIndex) => itemIndex !== index),
-          t("移除列失败"),
-        );
-      },
-    },
-    ...choices.map((choice, choiceIndex) => ({
-      label: choice.label ?? choice.key,
-      title: choice.title,
-      icon: choice.key === currentKey ? Io5Checkmark : choice.icon,
-      disabled: choice.key === currentKey,
-      dividerBefore: choiceIndex === 0,
-      action: () => {
-        void updateColumns((viewColumns) => {
-          const current = viewColumns[index];
-          if (!current) return viewColumns;
-          const next = [...viewColumns];
-          next[index] = choice.create(current.width);
-          return next;
-        }, t("更新列失败"));
-      },
-    })),
-  ];
-  openMenuAt(x, y, items);
-}
-
-async function showAddColumnMenu(x: number, y: number): Promise<void> {
-  const choices = await columnChoices();
-  openMenuAt(
-    x,
-    y,
-    choices.map((choice) => ({
-      label: choice.label ?? choice.key,
-      title: choice.title,
-      icon: choice.icon,
-      action: () => {
-        void updateColumns(
-          (viewColumns) => [...viewColumns, choice.create(choice.defaultWidth)],
-          t("添加列失败"),
-        );
-      },
-    })),
-  );
-}
 
 // ---------- column resize ----------
 
@@ -553,32 +194,13 @@ function startResize(index: number, event: PointerEvent): void {
   const onUp = () => {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
-    void persistWidth(index, width);
+    void props.actions?.saveColumnWidth?.(index, width);
     window.setTimeout(() => {
       ignoreNextClick = false;
     }, 0);
   };
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
-}
-
-async function persistWidth(payloadIndex: number, width: number): Promise<void> {
-  const sessionId = logsStore.sessionId;
-  const replaceView = backend.replaceSessionView;
-  // 没有 Session 写入接口（只读分享页）时，宽度只由 widthOverrides 本地生效。
-  if (sessionId === null || !replaceView) return;
-  const column = columns.value[payloadIndex];
-  if (!column) return;
-  try {
-    const view = await backend.getSessionView(sessionId);
-    const current = view.columns[payloadIndex];
-    if (!current) return;
-    const next = [...view.columns];
-    next[payloadIndex] = { ...current, width };
-    await replaceView(sessionId, { columns: next });
-  } catch (error) {
-    reportError(error, t("保存列宽失败"));
-  }
 }
 
 function cellClass(index: number, value: string): string {
@@ -687,6 +309,7 @@ interface Palette {
 let resizeObserver: ResizeObserver | null = null;
 let themeObserver: MutationObserver | null = null;
 let drawFrame: number | undefined;
+let drawDirty = true;
 let pillRect: Rect | null = null;
 let dragState: DragState | null = null;
 let panState: PanState | null = null;
@@ -732,14 +355,15 @@ function finishColumnDrag(commit = false): void {
     state.insertion === state.from + 1
   )
     return;
+  const save = props.actions?.saveColumns;
+  if (!save) return;
   savingColumnOrder = true;
-  void updateColumns((current) => {
-    const signature = JSON.stringify(current.map(columnKey));
-    if (signature !== state.signature) throw new Error(t("列已变更，请重新拖动"));
-    return moveColumn(current, state.from, state.insertion);
-  }, t("保存列顺序失败")).finally(() => {
-    savingColumnOrder = false;
-  });
+  // 错误上报由 actions 实现 负责；这里只保证锁被释放。
+  void save({ from: state.from, insertion: state.insertion })
+    .finally(() => {
+      savingColumnOrder = false;
+    })
+    .catch(() => undefined);
 }
 
 function cancelColumnDrag(event?: PointerEvent): void {
@@ -976,27 +600,78 @@ watch(
 );
 
 function scheduleDraw(): void {
+  drawDirty = true;
+  requestDraw();
+}
+
+/** 请求一帧；若期间只有指针移动且 hover 目标未变，则跳过重绘。 */
+function requestDraw(): void {
   if (drawFrame !== undefined) return;
   drawFrame = window.requestAnimationFrame((timestamp) => {
     drawFrame = undefined;
     advanceColumnDrag(timestamp);
-    drawCanvas();
-    if (columnDrag?.active) scheduleDraw();
+    // 已 dirty 的帧必定重绘（drawCanvas 内会按本帧几何刷新 hover），无需预检。
+    const hoverChanged = drawDirty || updateHover();
+    if (hoverChanged || columnDrag?.active) {
+      drawDirty = false;
+      drawCanvas();
+    }
+    if (columnDrag?.active) requestDraw();
   });
 }
 
-function drawText(
+/** 单元格文本宽度缓存（行区字体固定）；主题切换可能改变字体，届时清空。 */
+const textWidths = new Map<string, number>();
+const TEXT_WIDTH_CACHE_LIMIT = 10000;
+
+function drawCell(
   ctx: CanvasRenderingContext2D,
-  value: string,
+  colors: Palette,
+  bodyWidth: number,
   x: number,
   y: number,
   width: number,
+  value: string,
   color: string,
-  leftPadding = 8,
+  error: boolean,
+  dotClass: string,
 ): void {
-  void width;
+  if (x + width <= 0 || x >= bodyWidth) return;
+  if (error) {
+    ctx.save();
+    ctx.globalAlpha = 0.18;
+    ctx.fillStyle = colors.danger;
+    ctx.fillRect(x, y, width, ROW_HEIGHT);
+    ctx.globalAlpha = 0.6;
+    ctx.strokeStyle = colors.danger;
+    ctx.strokeRect(x + 0.5, y + 0.5, width - 1, ROW_HEIGHT - 1);
+    ctx.restore();
+  }
+  if (dotClass) {
+    ctx.fillStyle =
+      dotClass === "active" ? colors.accent : dotClass === "failed" ? colors.danger : colors.textFaint;
+    ctx.beginPath();
+    ctx.arc(x + 4, y + ROW_HEIGHT / 2, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.fillStyle = color;
-  ctx.fillText(value, x + leftPadding, y + ROW_HEIGHT / 2);
+  // 仅当文本可能溢出单元格时才裁剪，避免每格 save/clip/restore。
+  let textWidth = textWidths.get(value);
+  if (textWidth === undefined) {
+    textWidth = ctx.measureText(value).width;
+    if (textWidths.size >= TEXT_WIDTH_CACHE_LIMIT) textWidths.clear();
+    textWidths.set(value, textWidth);
+  }
+  if (textWidth > width - 8) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, width, ROW_HEIGHT);
+    ctx.clip();
+    ctx.fillText(value, x + 8, y + ROW_HEIGHT / 2);
+    ctx.restore();
+  } else {
+    ctx.fillText(value, x + 8, y + ROW_HEIGHT / 2);
+  }
 }
 
 function drawArrow(
@@ -1104,7 +779,7 @@ function drawHeader(ctx: CanvasRenderingContext2D, colors: Palette): void {
     "id",
     hoverHit.value?.type === "header-id",
     "sort",
-    columns.value.length > 0 || !readonly,
+    columns.value.length > 0 || hasAddColumn.value,
   );
   columns.value.forEach((column, index) => {
     const x = globalX - scrollLeft.value;
@@ -1112,8 +787,8 @@ function drawHeader(ctx: CanvasRenderingContext2D, colors: Palette): void {
       columnWidth(index),
       column.name,
       hoverHit.value?.type === "header-column" && hoverHit.value.index === index,
-      readonly ? undefined : "menu",
-      !readonly || index < columns.value.length - 1,
+      hasColumnMenu.value ? "menu" : undefined,
+      hasAddColumn.value || index < columns.value.length - 1,
     );
     if (columnDrag?.active && columnDrag.from === index) {
       ctx.save();
@@ -1123,7 +798,7 @@ function drawHeader(ctx: CanvasRenderingContext2D, colors: Palette): void {
       ctx.restore();
     }
   });
-  if (!readonly) {
+  if (hasAddColumn.value) {
     drawHeaderCell(
       ADD_COLUMN_WIDTH,
       t("添加列"),
@@ -1201,9 +876,10 @@ function codeColor(index: number, value: string, colors: Palette): string {
 
 function drawRows(ctx: CanvasRenderingContext2D, colors: Palette): void {
   const targetLayout = layout.value;
+  const bodyWidth = targetLayout.bodyWidth;
   ctx.save();
   ctx.beginPath();
-  ctx.rect(0, HEADER_HEIGHT, targetLayout.bodyWidth, targetLayout.bodyHeight);
+  ctx.rect(0, HEADER_HEIGHT, bodyWidth, targetLayout.bodyHeight);
   ctx.clip();
   ctx.font = `12px ${colors.monoFont}`;
   ctx.textBaseline = "middle";
@@ -1214,99 +890,93 @@ function drawRows(ctx: CanvasRenderingContext2D, colors: Palette): void {
     start,
     rowIds.value.length,
   );
+  const columnCount = columns.value.length;
+  const scrollX = scrollLeft.value;
+  // 各列左边界的全局 x；addColumnX 为“添加列”的左边界。
+  const columnX: number[] = [];
+  let addColumnX = ID_COLUMN_WIDTH;
+  for (let index = 0; index < columnCount; index += 1) {
+    columnX.push(addColumnX);
+    addColumnX += columnWidth(index);
+  }
+  // 网格线坐标先收集，循环后合并为一条 path，整帧只 stroke 一次。
+  const top = HEADER_HEIGHT + start * ROW_HEIGHT - scrollTop.value;
+  const bottom = HEADER_HEIGHT + end * ROW_HEIGHT - scrollTop.value;
+  const verticalBorders: number[] = [];
+  const rowBorders: number[] = [];
+  const verticalBorder = (left: number, width: number): void => {
+    const x = left - scrollX;
+    if (x + width > 0 && x < bodyWidth) verticalBorders.push(x + width - 0.5);
+  };
+  verticalBorder(0, ID_COLUMN_WIDTH);
+  for (let index = 0; index < columnCount; index += 1) {
+    if (!hasAddColumn.value && index === columnCount - 1) continue;
+    verticalBorder(columnX[index]!, columnWidth(index));
+  }
 
   for (let index = start; index < end; index += 1) {
     const id = rowIds.value[index];
     const row = logsStore.row(id);
     const y = HEADER_HEIGHT + index * ROW_HEIGHT - scrollTop.value;
-    const selected = id === panelLogId.value;
 
     if (hoveredRow.value === index) {
       ctx.fillStyle = colors.selected;
-      ctx.fillRect(0, y, targetLayout.bodyWidth, ROW_HEIGHT);
-    } else if (selected) {
+      ctx.fillRect(0, y, bodyWidth, ROW_HEIGHT);
+    } else if (id === props.selectedLogId) {
       ctx.save();
       ctx.globalAlpha = 0.14;
       ctx.fillStyle = colors.accent;
-      ctx.fillRect(0, y, targetLayout.bodyWidth, ROW_HEIGHT);
+      ctx.fillRect(0, y, bodyWidth, ROW_HEIGHT);
       ctx.restore();
     } else if (index % 2 === 1) {
       ctx.fillStyle = colors.stripe;
-      ctx.fillRect(0, y, targetLayout.bodyWidth, ROW_HEIGHT);
+      ctx.fillRect(0, y, bodyWidth, ROW_HEIGHT);
     }
 
-    let globalX = 0;
-    const drawCell = (
-      width: number,
-      value: string,
-      color: string,
-      error: boolean,
-      dotClass = "",
-      drawRightBorder = true,
-    ) => {
-      const x = globalX - scrollLeft.value;
-      if (x + width > 0 && x < targetLayout.bodyWidth) {
-        if (error) {
-          ctx.save();
-          ctx.globalAlpha = 0.18;
-          ctx.fillStyle = colors.danger;
-          ctx.fillRect(x, y, width, ROW_HEIGHT);
-          ctx.globalAlpha = 0.6;
-          ctx.strokeStyle = colors.danger;
-          ctx.strokeRect(x + 0.5, y + 0.5, width - 1, ROW_HEIGHT - 1);
-          ctx.restore();
-        }
-        if (dotClass) {
-          ctx.fillStyle =
-            dotClass === "active"
-              ? colors.accent
-              : dotClass === "failed"
-                ? colors.danger
-                : colors.textFaint;
-          ctx.beginPath();
-          ctx.arc(x + 4, y + ROW_HEIGHT / 2, 2, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(x, y, width, ROW_HEIGHT);
-        ctx.clip();
-        drawText(ctx, value, x, y, width, color);
-        ctx.restore();
-        if (drawRightBorder) {
-          ctx.strokeStyle = colors.border;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo(x + width - 0.5, y);
-          ctx.lineTo(x + width - 0.5, y + ROW_HEIGHT);
-          ctx.stroke();
-        }
-      }
-      globalX += width;
-    };
-
-    drawCell(ID_COLUMN_WIDTH, String(id), colors.text, false, outcomeDotClass(row));
-    columns.value.forEach((_, columnIndex) => {
+    drawCell(
+      ctx,
+      colors,
+      bodyWidth,
+      -scrollX,
+      y,
+      ID_COLUMN_WIDTH,
+      String(id),
+      colors.text,
+      false,
+      outcomeDotClass(row),
+    );
+    for (let columnIndex = 0; columnIndex < columnCount; columnIndex += 1) {
       const value = displayCellValue(row, columnIndex);
-      const isLast = readonly && columnIndex === columns.value.length - 1;
       drawCell(
+        ctx,
+        colors,
+        bodyWidth,
+        columnX[columnIndex]! - scrollX,
+        y,
         columnWidth(columnIndex),
         value,
         codeColor(columnIndex, value, colors),
         logsStore.cellError(id, columns.value[columnIndex]!.key) !== undefined,
         "",
-        !isLast,
       );
-    });
-    if (!readonly) drawCell(ADD_COLUMN_WIDTH, "", colors.text, false, "", false);
-
-    ctx.strokeStyle = colors.border;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, y + ROW_HEIGHT - 0.5);
-    ctx.lineTo(targetLayout.bodyWidth, y + ROW_HEIGHT - 0.5);
-    ctx.stroke();
+    }
+    if (hasAddColumn.value) {
+      drawCell(ctx, colors, bodyWidth, addColumnX - scrollX, y, ADD_COLUMN_WIDTH, "", colors.text, false, "");
+    }
+    rowBorders.push(y + ROW_HEIGHT - 0.5);
   }
+  ctx.strokeStyle = colors.border;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (const x of verticalBorders) {
+    ctx.moveTo(x, top);
+    ctx.lineTo(x, bottom);
+  }
+  for (const y of rowBorders) {
+    ctx.moveTo(0, y);
+    ctx.lineTo(bodyWidth, y);
+  }
+  ctx.stroke();
 
   if (!logsStore.loading && rowIds.value.length === 0) {
     const message =
@@ -1484,7 +1154,7 @@ function hitTest(x: number, y: number): HitTarget | null {
       columnX += columnWidth(index);
       if (globalX < columnX) return { type: "header-column", index };
     }
-    if (!readonly && globalX < totalWidth.value) return { type: "header-add" };
+    if (hasAddColumn.value && globalX < totalWidth.value) return { type: "header-add" };
     return null;
   }
 
@@ -1532,7 +1202,7 @@ function rememberPointer(event: PointerEvent): void {
 }
 
 /** Resolve the current target after scroll/layout updates, never anchor hover to a log ID. */
-function updateHover(): void {
+function updateHover(): boolean {
   let hit: HitTarget | null = null;
   if (!columnDrag?.active && !panState) {
     if (dragState) hit = { type: dragState.axis === "x" ? "horizontal-thumb" : "vertical-thumb" };
@@ -1541,14 +1211,16 @@ function updateHover(): void {
       hit = hitTest(point.x, point.y);
     }
   }
-  if (JSON.stringify(hit) !== JSON.stringify(hoverHit.value)) hoverHit.value = hit;
+  const changed = JSON.stringify(hit) !== JSON.stringify(hoverHit.value);
+  if (changed) hoverHit.value = hit;
   if (canvas.value) canvas.value.style.cursor = columnDrag?.active ? "grabbing" : hitCursor(hit);
+  return changed;
 }
 
 function onPointerMove(event: PointerEvent): void {
   if (columnDrag && event.pointerId !== columnDrag.pointerId) return;
   rememberPointer(event);
-  scheduleDraw();
+  requestDraw();
   if (columnDrag) {
     if (!isCurrentColumnDrag(columnDrag)) {
       cancelColumnDrag();
@@ -1660,18 +1332,19 @@ function onPointerDown(event: PointerEvent): void {
     return;
   }
   if (!hit) return;
+  const sessionId = logsStore.sessionId;
   if (
     hit.type === "header-column" &&
-    !readonly &&
+    sessionId !== null &&
+    canReorderColumns.value &&
     !savingColumnOrder &&
-    logsStore.sessionId !== null &&
     event.button === 0
   ) {
     let left = ID_COLUMN_WIDTH;
     for (let index = 0; index < hit.index; index += 1) left += columnWidth(index);
     columnDrag = {
       pointerId: event.pointerId,
-      sessionId: logsStore.sessionId,
+      sessionId,
       signature: columnOrderSignature.value,
       from: hit.index,
       insertion: hit.index,
@@ -1758,43 +1431,55 @@ function onCanvasClick(event: MouseEvent): void {
     scrollToMax();
   } else if (hit.type === "header-id") {
     toggleSort();
-  } else if (hit.type === "header-column" && !readonly) {
+  } else if (hit.type === "header-column") {
     const rect = canvas.value?.getBoundingClientRect();
     let x = ID_COLUMN_WIDTH;
     for (let index = 0; index < hit.index; index += 1) x += columnWidth(index);
-    void showColumnMenu(
-      hit.index,
-      (rect?.left ?? 0) + Math.max(0, x - scrollLeft.value),
-      (rect?.top ?? 0) + HEADER_HEIGHT + 4,
-    );
+    props.actions?.columnMenu?.({
+      index: hit.index,
+      anchor: {
+        x: (rect?.left ?? 0) + Math.max(0, x - scrollLeft.value),
+        y: (rect?.top ?? 0) + HEADER_HEIGHT + 4,
+      },
+    });
   } else if (hit.type === "header-add" && logsStore.sessionId !== null) {
     const rect = canvas.value?.getBoundingClientRect();
-    void showAddColumnMenu(
-      (rect?.left ?? 0) + Math.max(0, totalWidth.value - ADD_COLUMN_WIDTH - scrollLeft.value),
-      (rect?.top ?? 0) + HEADER_HEIGHT + 4,
-    );
+    props.actions?.addColumnMenu?.({
+      anchor: {
+        x: (rect?.left ?? 0) + Math.max(0, totalWidth.value - ADD_COLUMN_WIDTH - scrollLeft.value),
+        y: (rect?.top ?? 0) + HEADER_HEIGHT + 4,
+      },
+    });
   } else if (hit.type === "row") {
-    openRow(rowIds.value[hit.rowIndex]);
+    props.actions?.rowClick?.({ id: rowIds.value[hit.rowIndex] });
   }
 }
 
 function onCanvasContextMenu(event: MouseEvent): void {
+  const cellMenu = props.actions?.cellMenu;
+  if (!cellMenu) return;
   const point = canvasPoint(event);
   const hit = hitTest(point.x, point.y);
   if (hit?.type !== "row") return;
   const rowId = rowIds.value[hit.rowIndex];
-  if (hit.cellIndex === null) {
-    showCellMenu(event, null, rowId);
-    return;
-  }
-  const row = logsStore.row(rowId);
-  const value = hit.cellIndex === -1 ? String(row.id) : displayCellValue(row, hit.cellIndex);
   const rect = canvas.value!.getBoundingClientRect();
-  let x = hit.cellIndex === -1 ? 0 : ID_COLUMN_WIDTH;
-  for (let index = 0; index < hit.cellIndex; index += 1) x += columnWidth(index);
-  showCellMenu(event, value, rowId, {
-    x: rect.left + x - scrollLeft.value,
-    y: rect.top + HEADER_HEIGHT + hit.rowIndex * ROW_HEIGHT - scrollTop.value,
+  let value: string | null = null;
+  let x = 0;
+  if (hit.cellIndex !== null) {
+    const row = logsStore.row(rowId);
+    value = hit.cellIndex === -1 ? String(row.id) : displayCellValue(row, hit.cellIndex);
+    x = ID_COLUMN_WIDTH;
+    for (let index = 0; index < hit.cellIndex; index += 1) x += columnWidth(index);
+  }
+  cellMenu({
+    event,
+    rowId,
+    cellIndex: hit.cellIndex,
+    value,
+    anchor: {
+      x: rect.left + x - scrollLeft.value,
+      y: rect.top + HEADER_HEIGHT + hit.rowIndex * ROW_HEIGHT - scrollTop.value,
+    },
   });
 }
 
@@ -1844,24 +1529,18 @@ watchEffect(() => {
   void appStore.theme;
   void logsStore.loading;
   void unseenIds.value.size;
-  void panelLogId.value;
+  void props.selectedLogId;
   scheduleDraw();
 });
 
-useBackendChanges(backend, onScriptChange);
-
 onMounted(() => {
   window.addEventListener("keydown", onColumnDragKeyDown);
-  void refreshColumnScripts();
   const updateSize = () => {
     const rect = tableWrap.value?.getBoundingClientRect();
     if (!rect) return;
     viewportWidth.value = rect.width;
     viewportHeight.value = rect.height;
     setScrollOffsets(scrollLeft.value, scrollTop.value);
-    if (panelHeight.value > maxPanelHeight()) {
-      panelHeight.value = maxPanelHeight();
-    }
     // ResizeObserver 在绘制前触发，这里同步重绘，避免 canvas 的 CSS 尺寸已变
     // 而位图仍待下一帧 rAF 更新，导致浏览器拉伸旧位图产生形变。
     if (drawFrame !== undefined) {
@@ -1869,13 +1548,17 @@ onMounted(() => {
       drawFrame = undefined;
     }
     drawCanvas();
+    drawDirty = false;
   };
   if (tableWrap.value) {
     resizeObserver = new ResizeObserver(updateSize);
     resizeObserver.observe(tableWrap.value);
     updateSize();
   }
-  themeObserver = new MutationObserver(scheduleDraw);
+  themeObserver = new MutationObserver(() => {
+    textWidths.clear();
+    scheduleDraw();
+  });
   themeObserver.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ["data-theme"],
@@ -1893,148 +1576,55 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="wrap" class="lt-wrap">
-    <CellContentPopup v-if="cellPopup" v-bind="cellPopup" @close="cellPopup = null" />
-    <div ref="tableWrap" class="lt-table">
-      <canvas
-        ref="canvas"
-        class="lt-canvas"
-        :title="headerTitle"
-        @pointerenter="onPointerMove"
-        @pointermove="onPointerMove"
-        @pointerleave="onPointerLeave"
-        @pointerdown="onPointerDown"
-        @pointerup="onPointerUp"
-        @pointercancel="onPointerUp"
-        @lostpointercapture="cancelColumnDrag"
-        @click="onCanvasClick"
-        @contextmenu="onCanvasContextMenu"
-        @wheel="onWheel"
-      />
-      <div
-        v-if="logsStore.loading"
-        class="lt-loading"
-        role="status"
-        :aria-label="t('正在加载日志')"
+  <div ref="tableWrap" class="lt-table">
+    <canvas
+      ref="canvas"
+      class="lt-canvas"
+      :title="headerTitle"
+      @pointerenter="onPointerMove"
+      @pointermove="onPointerMove"
+      @pointerleave="onPointerLeave"
+      @pointerdown="onPointerDown"
+      @pointerup="onPointerUp"
+      @pointercancel="onPointerUp"
+      @lostpointercapture="cancelColumnDrag"
+      @click="onCanvasClick"
+      @contextmenu="onCanvasContextMenu"
+      @wheel="onWheel"
+    />
+    <div
+      v-if="logsStore.loading"
+      class="lt-loading"
+      role="status"
+      :aria-label="t('正在加载日志')"
+    >
+      <svg
+        v-if="logsStore.loadProgress !== null"
+        class="lt-progress"
+        viewBox="0 0 28 28"
+        aria-hidden="true"
       >
-        <svg
-          v-if="logsStore.loadProgress !== null"
-          class="lt-progress"
-          viewBox="0 0 28 28"
-          aria-hidden="true"
-        >
-          <circle class="lt-progress-track" cx="14" cy="14" r="12" />
-          <circle
-            class="lt-progress-bar"
-            cx="14"
-            cy="14"
-            r="12"
-            :stroke-dasharray="PROGRESS_CIRCUMFERENCE"
-            :stroke-dashoffset="progressDashOffset"
-          />
-        </svg>
-        <span v-else class="lt-spinner" aria-hidden="true" />
-      </div>
+        <circle class="lt-progress-track" cx="14" cy="14" r="12" />
+        <circle
+          class="lt-progress-bar"
+          cx="14"
+          cy="14"
+          r="12"
+          :stroke-dasharray="PROGRESS_CIRCUMFERENCE"
+          :stroke-dashoffset="progressDashOffset"
+        />
+      </svg>
+      <span v-else class="lt-spinner" aria-hidden="true" />
     </div>
-    <template v-if="panelSessionId !== null && panelLogId !== null">
-      <div class="lt-panel" :style="{ height: `${panelHeight}px` }">
-        <div
-          class="lt-splitter"
-          :class="{ dragging: panelDragging }"
-          :title="t('拖动调整详情面板高度')"
-          @pointerdown="startPanelDrag"
-        />
-        <header class="lt-panel-bar">
-          <span class="lt-panel-title mono">#{{ panelLogId }}</span>
-          <span class="lt-panel-label">{{ t("详情") }}</span>
-          <span class="lt-panel-spacer" />
-          <button class="btn icon" :title="t('在窗口中打开')" @click="openPanelInWindow">
-            <Io5OpenOutline :size="14" />
-          </button>
-          <button class="btn icon" :title="t('关闭')" @click="closePanel">
-            <Io5Close :size="14" />
-          </button>
-        </header>
-        <LogDetailWindow
-          :key="panelLogId"
-          :session-id="panelSessionId"
-          :log-id="panelLogId"
-          class="lt-panel-body"
-        />
-      </div>
-    </template>
   </div>
 </template>
 
 <style scoped>
-.lt-wrap {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
 .lt-table {
   flex: 1;
   min-height: 0;
   position: relative;
   overflow: hidden;
-}
-.lt-splitter {
-  position: absolute;
-  top: -3px;
-  left: 0;
-  right: 0;
-  height: 5px;
-  z-index: 10;
-  cursor: row-resize;
-  touch-action: none;
-}
-.lt-splitter::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 0;
-  width: 100%;
-  height: 2px;
-  background: transparent;
-  transition: background 0.12s;
-}
-.lt-splitter:hover::after,
-.lt-splitter.dragging::after {
-  background: var(--accent);
-}
-.lt-panel {
-  flex: none;
-  min-height: 0;
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  border-top: 1px solid var(--border);
-  background: var(--bg-panel);
-}
-.lt-panel-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  height: 30px;
-  padding: 0 var(--space-2);
-  border-bottom: 1px solid var(--border);
-}
-.lt-panel-title {
-  font-weight: 600;
-}
-.lt-panel-label {
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-.lt-panel-spacer {
-  flex: 1;
-}
-.lt-panel-body {
-  flex: 1;
-  min-height: 0;
 }
 .lt-canvas {
   display: block;

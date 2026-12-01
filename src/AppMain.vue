@@ -8,6 +8,9 @@ import SessionSidebar from "./components/SessionSidebar.vue";
 import FilterBar from "./components/FilterBar.vue";
 import InterceptorPipeline from "./components/InterceptorPipeline.vue";
 import LogTable from "./components/LogTable.vue";
+import LogDetailPanel from "./components/LogDetailPanel.vue";
+import CellContentPopup from "./components/CellContentPopup.vue";
+import { useLogTableActions, type LogTableActions } from "./components/log-table-actions";
 import FloatingWindow from "./components/FloatingWindow.vue";
 import Toast from "./components/Toast.vue";
 import ConfirmDialog from "./components/ConfirmDialog.vue";
@@ -27,6 +30,20 @@ const backend = useBackend();
 // 主内容区的日志视图：只在这里创建，由 AppMain 持有并交给子组件；
 // "查看哪个会话" 就是 logs.sessionId（不再有全局 viewingSessionId）。
 const logs = createLogsStore();
+
+// 底部详情面板按 log id 跟踪；再次点击已选中行则关闭。切换 Session 时关闭。
+const panelLogId = ref<number | null>(null);
+watch(
+  () => logs.sessionId,
+  () => (panelLogId.value = null),
+);
+const { actions: tableActions, columnScripts } = useLogTableActions(backend, logs);
+const logActions: LogTableActions = {
+  ...tableActions,
+  rowClick: ({ id }) => {
+    panelLogId.value = panelLogId.value === id ? null : id;
+  },
+};
 
 // 日志轮询由 store 根据当前 Session 的活跃/待复算状态动态降频或停止；
 // 断点轮询只对正在运行的活跃 Session 有意义。
@@ -266,8 +283,18 @@ const guideLines = computed(() =>
             />
             <InterceptorPipeline :logs="logs" />
           </div>
-          <LogTable :logs="logs" />
+          <LogTable
+            :logs="logs"
+            :actions="logActions"
+            :column-scripts="columnScripts"
+            :selected-log-id="panelLogId"
+          />
         </template>
+        <LogDetailPanel
+          :session-id="logs.sessionId"
+          :log-id="panelLogId"
+          @close="panelLogId = null"
+        />
       </section>
     </div>
 
@@ -303,6 +330,7 @@ const guideLines = computed(() =>
     <Toast />
     <ConfirmDialog />
     <ContextMenu />
+    <CellContentPopup />
   </div>
 </template>
 
