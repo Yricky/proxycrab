@@ -11,6 +11,7 @@ import type { CertificateResponse } from "./generated/CertificateResponse";
 import type { CreateAgentsPresetRequest } from "./generated/CreateAgentsPresetRequest";
 import type { CreateSessionRequest } from "./generated/CreateSessionRequest";
 import type { DeleteCount } from "./generated/DeleteCount";
+import type { DslValidation } from "./generated/DslValidation";
 import type { ExecuteTemporaryScriptRequest } from "./generated/ExecuteTemporaryScriptRequest";
 import type { ExtendBreakpointRequest } from "./generated/ExtendBreakpointRequest";
 import type { InterceptorCreateRequest } from "./generated/InterceptorCreateRequest";
@@ -186,6 +187,8 @@ export interface Backend {
   getLogIds(request: LogIdsRequest): Promise<LogIdsPayload>;
   getLogViews(request: LogViewsRequest): Promise<LogViewsPayload>;
   validateFilterRegex(pattern: string): Promise<string | null>;
+  /** Presence enables the professional DSL filter UI. */
+  validateFilterDsl?(input: string): Promise<DslValidation>;
   getLog(sessionId: number | null, id: number): Promise<LogDetail>;
   replay?(sessionId: number, request: ReplayRequestPayload): Promise<ReplayResult>;
   listAssets(): Promise<AssetMetadata[]>;

@@ -40,6 +40,22 @@ test("certificate reads public PEM from the backend without management credentia
   await expect(backend.getCertificate()).rejects.toMatchObject({ code: "network_error" });
 });
 
+test("DSL validation uses the private UI helper and preserves multiline input", async () => {
+  const validation = { diagnostics: [], references: [] };
+  const fetchMock = vi.fn().mockResolvedValue(Response.json({ ok: true, data: validation }));
+  vi.stubGlobal("fetch", fetchMock);
+  const backend = createHttpBackend("http://backend:18089", "test-key", {
+    target: "cli",
+    workspace: { current_path: "/workspace", configured_path: "/workspace" },
+    http_service: { running: true, host: "0.0.0.0", port: 18089, error: null },
+  });
+  const input = "@uri('first')\n | @uri('second')";
+  expect(await backend.validateFilterDsl!(input)).toEqual(validation);
+  const [url, init] = fetchMock.mock.calls[0];
+  expect(url.pathname).toBe("/ui-api/validate-filter-dsl");
+  expect(JSON.parse(init.body)).toEqual({ input });
+});
+
 test("inline Lua is sent through the existing log IDs JSON request", async () => {
   const payload = { matched_ids: [1042], in_progress_ids: [] };
   const fetchMock = vi.fn().mockResolvedValue(Response.json({ ok: true, data: payload }));

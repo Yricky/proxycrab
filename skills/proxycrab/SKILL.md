@@ -246,6 +246,26 @@ separately authorized management identity and the ordinary management workflow.
    lookaround such as `^(?!.*xxx).*$` to exclude values containing `xxx`, and backreferences.
    Matching runtime errors, including backtracking-limit errors, count as non-matches.
 
+   Prefer `--dsl` for combined conditions, for example:
+
+   ```bash
+   node <skill-dir>/scripts/log-query.mjs --session-id 3 \
+     --dsl "@code(ext'504') & @method(ext'POST') & @uri(reg'^https://.*')"
+   ```
+
+   DSL uses `filter: {option: {kind: "dsl"}, input: expression}`. Builtin column IDs start with
+   `@`; custom IDs are full script paths. Top-level `#business/filter('argument')` calls an
+   existing named Lua filter, and `#filter()` passes empty input. Arguments are one quoted string;
+   filter compile/runtime errors or non-Boolean returns are false and may be negated. Missing
+   scripts fail validation. Unquoted `error` matches a failed column computation,
+   not a failed HTTP exchange. Negation is ordinary Boolean negation; use `!'aaa' & !error`
+   to exclude failed columns. Do not combine `--dsl` with other selectors, `--input` or `--regex`.
+   Only `@id`, `@created_at`, `@updated_at` support numeric `> >= < <= == !=` comparisons.
+   Use non-negative integer literals; time integers are Unix milliseconds, or use an explicit-GMT
+   `timestamp'2026-12-01 20:36:11 GMT+08:00'` literal for time fields. It means the exact `.000`
+   instant, not the whole second. Code and custom columns remain string predicates.
+   See [DSL grammar and error semantics](references/filter-dsl.md) before constructing queries.
+
 4. Fetch only the candidate captures needed for diagnosis:
 
    ```bash
@@ -432,6 +452,7 @@ proxy connections, tunnels, upgrades, and upstream pools; identical updates do n
 
 - Read `references/http-api.md` for every HTTP endpoint, envelope, DTO, validation rule, pagination
   behavior, and error code.
+- Read `references/filter-dsl.md` for combined column queries, quoting and error semantics.
 - Read `references/lua-api.md` for the sandbox, globals, fields, methods, return contracts, examples,
   and interceptor execution semantics.
 - Read `references/best-practices.md` when planning a longer investigation or writing a diagnostic

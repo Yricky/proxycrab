@@ -880,6 +880,16 @@ impl ProxyCrab {
     fn validate_session_filter(&self, filter: &SessionFilter) -> Result<()> {
         match &filter.option {
             None => Ok(()),
+            Some(FilterOption::Dsl) => {
+                let query =
+                    crate::dsl::DslQuery::parse(&filter.input).map_err(Error::InvalidArgument)?;
+                for kind in [ScriptKind::Column, ScriptKind::Filter] {
+                    for name in query.script_names(kind) {
+                        self.workspace.get_script(kind, name)?;
+                    }
+                }
+                Ok(())
+            }
             Some(FilterOption::Column {
                 column: FilterColumn::Script { script_name },
                 ..
@@ -1124,6 +1134,16 @@ fn interceptor_script_kind(kind: InterceptorKind) -> ScriptKind {
 }
 
 fn replace_filter_reference(filter: &mut SessionFilter, kind: ScriptKind, name: &str) {
+    if matches!(kind, ScriptKind::Column | ScriptKind::Filter)
+        && matches!(filter.option, Some(FilterOption::Dsl))
+    {
+        if crate::dsl::DslQuery::parse(&filter.input)
+            .is_ok_and(|query| query.script_names(kind).contains(name))
+        {
+            *filter = SessionFilter::default();
+        }
+        return;
+    }
     let referenced_name = match (&mut filter.option, kind) {
         (
             Some(FilterOption::Column {

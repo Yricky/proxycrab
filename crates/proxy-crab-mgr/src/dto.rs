@@ -268,6 +268,7 @@ pub const fn default_body_max_size() -> u64 {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[ts(export)]
 pub enum LogFilterOption {
+    Dsl,
     Column {
         column: FilterColumn,
         #[serde(default)]
@@ -292,6 +293,7 @@ impl From<SessionFilter> for LogFilter {
     fn from(filter: SessionFilter) -> Self {
         Self {
             option: filter.option.map(|option| match option {
+                FilterOption::Dsl => LogFilterOption::Dsl,
                 FilterOption::Column { column, regex } => LogFilterOption::Column { column, regex },
                 FilterOption::Script { script_name } => LogFilterOption::Script { script_name },
             }),

@@ -51,6 +51,11 @@ struct RegexRequest {
     pattern: String,
 }
 
+#[derive(Deserialize)]
+struct DslRequest {
+    input: String,
+}
+
 pub fn router(
     manager: Arc<dyn ProxyCrabManager>,
     workspace: String,
@@ -67,6 +72,7 @@ pub fn router(
         .route("/ui-api/bootstrap", get(bootstrap))
         .route("/ui-api/changes", get(changes))
         .route("/ui-api/validate-filter-regex", post(validate_filter_regex))
+        .route("/ui-api/validate-filter-dsl", post(validate_filter_dsl))
         .route(
             "/ui-api/agents-presets",
             get(agents_presets).post(create_agents_preset),
@@ -154,6 +160,13 @@ async fn changes(
             .map(|Extension(token)| token)
             .unwrap_or_default(),
     )
+}
+
+async fn validate_filter_dsl(
+    State(state): State<Arc<UiState>>,
+    Json(request): Json<DslRequest>,
+) -> Response {
+    result(proxy_crab_mgr::validate_filter_dsl(state.manager.as_ref(), &request.input).await)
 }
 
 async fn validate_filter_regex(Json(request): Json<RegexRequest>) -> Response {
@@ -327,6 +340,33 @@ fn error_response(status: StatusCode, error: ManagerError) -> Response {
 mod tests {
     use super::*;
     use axum::body::to_bytes;
+
+    #[tokio::test]
+    async fn dsl_validation_compiles_all_regex_conditions() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = proxy_crab_mitm::ProxyCrab::open(
+            dir.path(),
+            Arc::new(proxy_crab_mitm::log_buffer::LogBuffer::default()),
+        )
+        .unwrap();
+        let manager = proxy_crab_mgr::MitmManager::new(runtime);
+        for (input, valid) in [
+            ("@uri(reg'(?i)abc')", true),
+            ("@uri('x' | reg'[')", false),
+            ("", true),
+        ] {
+            let response =
+                result(proxy_crab_mgr::validate_filter_dsl(manager.as_ref(), input).await);
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                body["data"]["diagnostics"].as_array().unwrap().is_empty(),
+                valid
+            );
+            assert!(body["data"]["references"].is_array());
+        }
+    }
 
     #[tokio::test]
     async fn filter_regex_validation_supports_lookaround() {

@@ -185,7 +185,7 @@ exactly one non-empty `token` query parameter; `Authorization` is ignored. Respo
 `Cache-Control: no-store`, and the page uses `Referrer-Policy: no-referrer`. The server derives the
 Session scope on every request and overwrites any client Session ID. The surface
 contains bootstrap, scoped proxy status and SSE resource changes, Session view, stateless log-ID queries, rendered log rows, detail,
-body, metadata-only column/filter lists, the current Session interceptor chain, and regex validation.
+body, metadata-only column/filter lists, the current Session interceptor chain, and regex/DSL validation.
 `GET /share-api/session-interceptors` returns `SessionInterceptorsPayload` for the Token's Session,
 ignoring any client `session_id`: ordered request/response arrays contain only `name`, optional
 `display_name`, `enabled`, and `valid`. It never exposes library source; POST/PUT/DELETE are unavailable.
@@ -528,6 +528,48 @@ therefore clients can paginate with the smallest returned match as the next excl
 stop when a page contains fewer than `limit` matches. When an ID leaves `in_progress_ids`, clients
 perform one final explicit-ID evaluation and use its final `matched_ids` membership.
 
+### DSL query filters
+
+Both `LogFilterOption` and saved `FilterOption` support `{ "kind": "dsl" }`, with the source in
+`input`, for example `@code(ext'504') & @method(ext'POST')`. Empty/whitespace-only DSL
+matches all; legacy column/named-Lua filters remain compatible. ID queries stay read-only;
+`PUT /api/sessions/{id}/filter` saves the same DSL object without replacing columns.
+
+See [professional-mode UI](filter-dsl.md) and [language reference](../skills/proxycrab/references/filter-dsl.md).
+Unknown builtins, invalid syntax/regexes and missing script references fail validation. Failed
+column computations match unquoted `error`; ordinary literals return false for those values.
+NOT is ordinary Boolean negation. Regex runtime failures only make that regex atom false.
+No-response Code remains `...`. Top-level `#business/filter('argument')` calls existing named Lua
+filters; `#filter()` passes empty input. Parameters are one quoted string, not content conditions.
+Compilation/runtime errors and non-Boolean results are false and may be negated; missing scripts
+fail validation. Column/filter references with the same path remain library-scoped in configuration
+exports, rename handling and deletion cleanup. DSL evaluation respects read-time redaction, including bodies.
+
+Target-private validation uses Tauri `validate_filter_dsl`, browser
+`POST /ui-api/validate-filter-dsl`, or token-protected `POST /share-api/validate-filter-dsl`,
+with `{ "input": "..." }` and a structured `DslValidation` result:
+
+```json
+{"diagnostics":[{"message":"unknown column script: missing","start":0,"end":7}],"references":[{"kind":"column","id":"missing","start":0,"end":7}]}
+```
+
+Valid input has an empty `diagnostics` array. Ranges use zero-based UTF-16 offsets with an exclusive
+end; references cover custom column/filter IDs (excluding the `#` prefix). Syntax/regex errors and
+missing script identities are checked without executing Lua. References parsed before the first
+syntax error remain available for incomplete drafts. Transport/storage failures still use the error
+envelope. The frontend debounces DSL validation by 500 ms, rejects stale replies, maps diagnostics
+to Monaco markers, and completes names from existing script-list metadata. `ext`/`reg`/`error`
+completion is frontend-only; quoted strings and Lua parameters have no completion.
+`Backend.validateFilterDsl` presence gates the UI.
+
+Top-level DSL comparisons support only `@id`, `@created_at`, `@updated_at` with `> >= < <= == !=`.
+Values are exact non-negative u64 decimal integers; time integers are Unix milliseconds. The two
+time fields also accept `timestamp'YYYY-MM-DD HH:mm:ss GMT±HH:mm'` (or double quotes), converted
+to a UTC instant at `.000` milliseconds. This does not include the rest of that second; use a raw
+millisecond value for finer precision. Invalid dates/offsets, negative/overflowing values and
+ID-vs-timestamp comparisons fail validation. There are no string/custom-column numeric conversions,
+no new FilterOption DTOs and no changes to ID-query bounds, sharing scope or Session persistence.
+
 ### Inline Lua query filters
 
 `POST /api/logs/ids` uses query-only `LogFilter` / `LogFilterOption` types. Column and named-script
@@ -639,7 +681,8 @@ Built-in table column kinds are `method`, `uri`, `code`, `source`, `stage`, `cre
 `updated_at`. The two time-column cells are decimal Unix-millisecond strings so the existing
 string-cell protocol remains unchanged; the numeric `row.created_at` and `row.updated_at` fields
 remain the canonical frontend values. The desktop formats them in the computer's current timezone
-as `YYYY-MM-DD HH:mm:ss GMT±HH:mm`. Time columns are not filter options.
+as `YYYY-MM-DD HH:mm:ss GMT±HH:mm`. Time columns are not legacy column-filter options; DSL supports
+them through the numeric comparison syntax above.
 
 `updated_at` is a monotonic Unix-millisecond version for the complete log. Metadata transitions and request/response body writes advance it, even when multiple updates happen in the same wall-clock millisecond.
 

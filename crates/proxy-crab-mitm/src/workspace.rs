@@ -600,7 +600,7 @@ impl Workspace {
     }
 }
 
-fn validate_script_name(name: &str) -> Result<()> {
+pub(crate) fn validate_script_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > 128
         || name.split('/').any(|part| {

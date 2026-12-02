@@ -2,6 +2,10 @@
 
 A sharing link can optionally allow **Download Session configuration**, alongside Export HAR. Enable it with a switch in the link settings and pick assets from the workspace resource tree rendered inline below it (collapsed behind a summary row); an empty selection is allowed. A checked file adds an exact asset ID, a checked directory adds a prefix ending in `/`; rows covered by a directory prefix are shown checked but read-only, and the summary row totals rules, matched resources and size. Every change is saved immediately. Each selector is an exact asset ID or a prefix ending in `/`. Prefixes include nested resources and future additions. Export reads saved session configuration, referenced scripts (including disabled interceptors, custom columns and filters), and matching resources at download time. Missing scripts, missing exact IDs, or empty prefix matches fail explicitly. Lua and assets are original files; no Lua dependency analysis is performed.
 
+DSL filters contribute every referenced custom column-script and `#filter-script` path, including
+columns not displayed. Import conflict renames rewrite DSL identifiers only within the corresponding
+script library, preserving quoted content and whitespace.
+
 The ZIP mirrors workspace-relative paths. It contains `workspace_schema.json`, `sessions/<source-id>/{metadata,view,interceptors}.json`, required `scripts/{request,response,column,filter}/...lua`, selected `assets/...` and matching `assets/.metadata/...json`. It excludes capture history, global proxy settings and credentials. Source session IDs identify package directories; import assigns new local IDs and creation times.
 
 `intents.json` is descriptive:

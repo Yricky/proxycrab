@@ -351,6 +351,14 @@ async fn get_log_views(
 }
 
 #[tauri::command]
+async fn validate_filter_dsl(
+    state: State<'_, BackendState>,
+    input: String,
+) -> Result<proxy_crab_mitm::dsl::DslValidation, ManagerError> {
+    proxy_crab_mgr::validate_filter_dsl(state.manager().as_ref(), &input).await
+}
+
+#[tauri::command]
 fn validate_filter_regex(pattern: String) -> Option<String> {
     filter_regex_error(&pattern)
 }
@@ -1160,6 +1168,7 @@ pub fn run() {
             get_log_ids,
             get_log_views,
             validate_filter_regex,
+            validate_filter_dsl,
             get_log,
             get_websocket_messages,
             body_download::fetch_websocket_message_body,
@@ -1275,6 +1284,25 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dsl_validation_compiles_all_regex_conditions() {
+        assert!(
+            proxy_crab_mitm::dsl::validate_dsl("@uri(reg'(?i)abc')")
+                .diagnostics
+                .is_empty()
+        );
+        assert!(
+            !proxy_crab_mitm::dsl::validate_dsl("@uri('x' | reg'[')")
+                .diagnostics
+                .is_empty()
+        );
+        assert!(
+            proxy_crab_mitm::dsl::validate_dsl("")
+                .diagnostics
+                .is_empty()
+        );
+    }
+
     #[test]
     fn filter_regex_validation_supports_lookaround() {
         assert!(super::filter_regex_error(r"(?i)^get$").is_none());

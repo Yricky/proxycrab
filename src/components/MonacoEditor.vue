@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { appStore } from "../stores/app";
+import type * as Monaco from "monaco-editor/editor/editor.api";
 
 const props = withDefaults(
   defineProps<{
@@ -13,7 +14,10 @@ const props = withDefaults(
   { language: "plaintext", readonly: false, options: () => ({}) },
 );
 
-const emit = defineEmits<{ "update:modelValue": [value: string] }>();
+const emit = defineEmits<{
+  "update:modelValue": [value: string];
+  ready: [editor: Monaco.editor.IStandaloneCodeEditor, monaco: typeof Monaco];
+}>();
 
 const container = ref<HTMLElement | null>(null);
 
@@ -21,6 +25,8 @@ const container = ref<HTMLElement | null>(null);
 let editor: import("monaco-editor/editor/editor.api").editor.IStandaloneCodeEditor | null = null;
 let monacoRef: typeof import("monaco-editor/editor/editor.api") | null = null;
 let suppressChange = false;
+let disposed = false;
+let focusPending = false;
 let resizeObserver: ResizeObserver | null = null;
 let themeObserver: MutationObserver | null = null;
 
@@ -29,13 +35,19 @@ function currentTheme(): string {
 }
 
 function focus(): void {
-  editor?.focus();
+  if (editor) editor.focus();
+  else focusPending = true;
 }
 
-defineExpose({ focus });
+function closeFind(): void {
+  editor?.trigger("dsl", "closeFindWidget", null);
+}
+
+defineExpose({ focus, closeFind });
 
 onMounted(async () => {
   const monaco = (await import("../monaco")).default;
+  if (disposed || !container.value) return;
   monacoRef = monaco;
   editor = monaco.editor.create(container.value!, {
     value: props.modelValue,
@@ -67,9 +79,12 @@ onMounted(async () => {
     attributes: true,
     attributeFilter: ["data-theme"],
   });
+  emit("ready", editor, monaco);
+  if (focusPending) editor.focus();
 });
 
 onBeforeUnmount(() => {
+  disposed = true;
   resizeObserver?.disconnect();
   themeObserver?.disconnect();
   editor?.dispose();
@@ -93,6 +108,11 @@ watch(
     const model = editor?.getModel();
     if (model && monacoRef) monacoRef.editor.setModelLanguage(model, language);
   },
+);
+
+watch(
+  () => props.readonly,
+  (readOnly) => editor?.updateOptions({ readOnly }),
 );
 
 watch(

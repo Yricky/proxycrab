@@ -140,6 +140,7 @@ export default {
   删除预设: "Delete preset",
   "刷新 IP 和连接状态": "Refresh IPs and connection status",
   "刷新中…": "Refreshing…",
+  刷新当前窗口: "Reload window",
   "前缀 {prefix}": "Prefix {prefix}",
   前进: "Forward",
   "加载 AGENTS.md 预设失败": "Failed to load AGENTS.md presets",

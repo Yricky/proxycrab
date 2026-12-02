@@ -54,6 +54,28 @@ function subscription() {
   return { dispatchEvent, fetchMock, send, change };
 }
 
+test("shared DSL validation and queries use exactly one share token and retain source", async () => {
+  const validation = { diagnostics: [], references: [] };
+  const fetchMock = vi
+    .fn()
+    .mockImplementation(async () => Response.json({ ok: true, data: validation }));
+  vi.stubGlobal("fetch", fetchMock);
+  const backend = createShareBackend("http://localhost", "share secret", bootstrap);
+  const input = "@uri('first')\n | @uri('second')";
+  expect(await backend.validateFilterDsl!(input)).toEqual(validation);
+  const request = { filter: { option: { kind: "dsl" as const }, input }, limit: 2 };
+  await backend.getLogIds(request);
+  for (const [url, init] of fetchMock.mock.calls) {
+    expect(url.searchParams.getAll("token")).toEqual(["share secret"]);
+    expect(init.headers.has("Authorization")).toBe(false);
+  }
+  expect(fetchMock.mock.calls[0][0].pathname).toBe("/share-api/validate-filter-dsl");
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ input });
+  expect(fetchMock.mock.calls[1][0].pathname).toBe("/share-api/logs/ids");
+  expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual(request);
+  expect(backend.replaceSessionFilter).toBeUndefined();
+});
+
 test("share SSE forwards scoped invalidations without polling metadata or exposing write capabilities", async () => {
   const { send, change, fetchMock } = subscription();
   const backend = createShareBackend("http://localhost", "share secret", bootstrap);

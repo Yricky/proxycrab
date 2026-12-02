@@ -12,5 +12,5 @@ pub mod session_page;
 pub mod session_share;
 pub mod skill_install;
 
-pub use manager::{MitmManager, ProxyCrabManager};
+pub use manager::{MitmManager, ProxyCrabManager, validate_filter_dsl};
 pub use proxy_crab_mitm::asset;

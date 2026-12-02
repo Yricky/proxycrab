@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   Io5AlertCircle,
   Io5Checkmark,
@@ -7,17 +7,22 @@ import {
   Io5Close,
   Io5CloudOfflineOutline,
   Io5CodeSlash,
+  Io5ContractOutline,
+  Io5ExpandOutline,
   Io5Layers,
   Io5ReturnDownBack,
   Io5Text,
 } from "vue-icons-plus/io5";
 import ColumnGroupPopup from "./ColumnGroupPopup.vue";
+import DslInput from "./DslInput.vue";
+import { toDslFilter } from "../utils/filter-dsl";
 import { useBackend } from "../api";
 import type { FilterColumn } from "../api/generated/FilterColumn";
 import type { FilterOption } from "../api/generated/FilterOption";
 import type { HttpApiChange } from "../api/generated/HttpApiChange";
 import { resourceKinds, useBackendChanges } from "../utils/api-changes";
 import type { SessionFilter } from "../api/generated/SessionFilter";
+import type { DslValidation } from "../api/generated/DslValidation";
 import type { Script } from "../api/types";
 import { reportError } from "../stores/app";
 import { cloneSessionFilter, emptySessionFilter } from "../stores/logs";
@@ -71,22 +76,36 @@ const columnScripts = ref<Script[]>([]);
 const filterScripts = ref<Script[]>([]);
 const columnRegex = ref(false);
 const draft = ref<SessionFilter>(emptySessionFilter());
+const simpleDraft = ref<SessionFilter | null>(null);
+const dslDraft = ref<SessionFilter | null>(null);
+const singleLine = ref(true);
+const dslInput = ref<InstanceType<typeof DslInput> | null>(null);
+const professional = computed(() => draft.value.option?.kind === "dsl");
 const regexError = ref<string | null>(null);
 const regexValidating = ref(false);
+const dslValidation = ref<{ input: string; result: DslValidation } | null>(null);
 let validationSequence = 0;
 
 const filterActive = computed(
   () =>
     props.filter.option !== null &&
-    (props.filter.option.kind === "script" || props.filter.input.length > 0),
+    (props.filter.option.kind === "script" ||
+      (props.filter.option.kind === "dsl"
+        ? props.filter.input.trim().length > 0
+        : props.filter.input.length > 0)),
 );
 const dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(props.filter));
+/** 专业模式指示区的绿色对勾：当前 DSL 已应用且校验通过。 */
+const dslApplied = computed(
+  () => professional.value && !dirty.value && !regexError.value && !regexValidating.value,
+);
 const selectedColumn = computed(() =>
   draft.value.option?.kind === "column" ? draft.value.option.column : null,
 );
 const targetLabel = computed(() => {
   const option = draft.value.option;
   if (!option) return t("未选择");
+  if (option.kind === "dsl") return t("专业模式");
   if (option.kind === "script")
     return t("过滤脚本 · {name}", {
       name: scriptLabelFor(filterScripts.value, option.script_name),
@@ -102,11 +121,13 @@ const targetLabel = computed(() => {
   });
 });
 const placeholder = computed(() =>
-  draft.value.option?.kind === "script"
-    ? t("输入脚本参数，回车应用")
-    : draft.value.option?.regex
-      ? t("输入正则表达式，回车应用")
-      : t("输入包含文本，回车应用"),
+  draft.value.option?.kind === "dsl"
+    ? t("DSL 过滤条件")
+    : draft.value.option?.kind === "script"
+      ? t("输入脚本参数，回车应用")
+      : draft.value.option?.regex
+        ? t("输入正则表达式，回车应用")
+        : t("输入包含文本，回车应用"),
 );
 const activeGroupCache = computed(() => {
   const sessionId = props.sessionId;
@@ -133,6 +154,8 @@ watch(
   () => props.filter,
   (filter) => {
     draft.value = cloneSessionFilter(filter);
+    if (filter.option?.kind === "dsl") dslDraft.value = cloneSessionFilter(filter);
+    else simpleDraft.value = cloneSessionFilter(filter);
     if (filter.option?.kind === "column") {
       columnRegex.value = filter.option.regex;
     }
@@ -142,32 +165,80 @@ watch(
 
 watch(
   () => ({
-    enabled: draft.value.option?.kind === "column" && draft.value.option.regex,
+    dsl: draft.value.option?.kind === "dsl",
+    enabled:
+      draft.value.option?.kind === "dsl" ||
+      (draft.value.option?.kind === "column" && draft.value.option.regex),
     input: draft.value.input,
+    scripts: draft.value.option?.kind === "dsl" ? [columnScripts.value, filterScripts.value] : null,
   }),
-  async ({ enabled, input }) => {
+  ({ dsl, enabled, input }, _previous, onCleanup) => {
     const sequence = ++validationSequence;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    onCleanup(() => {
+      active = false;
+      if (timer !== undefined) clearTimeout(timer);
+    });
     regexError.value = null;
-    regexValidating.value = false;
+    dslValidation.value = null;
+    regexValidating.value = enabled;
     if (!enabled) return;
-    regexValidating.value = true;
-    let error: string | null;
-    try {
-      error = await backend.validateFilterRegex(input);
-    } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+    async function validate(): Promise<void> {
+      try {
+        if (dsl) {
+          const result = await backend.validateFilterDsl?.(input);
+          if (!active || sequence !== validationSequence) return;
+          if (result) {
+            dslValidation.value = { input, result };
+            regexError.value = result.diagnostics[0]?.message ?? null;
+          }
+        } else {
+          const error = await backend.validateFilterRegex(input);
+          if (!active || sequence !== validationSequence) return;
+          regexError.value = error;
+        }
+      } catch (cause) {
+        if (active && sequence === validationSequence)
+          regexError.value = cause instanceof Error ? cause.message : String(cause);
+      } finally {
+        if (active && sequence === validationSequence) regexValidating.value = false;
+      }
     }
-    if (sequence !== validationSequence) return;
-    regexError.value = error;
-    regexValidating.value = false;
+    if (dsl) timer = setTimeout(() => void validate(), 500);
+    else void validate();
   },
   { immediate: true },
 );
 
 watch(
   () => props.sessionId,
-  () => closeGroupPopup(),
+  () => {
+    closeGroupPopup();
+    simpleDraft.value = null;
+    dslDraft.value = null;
+  },
 );
+
+async function toggleProfessional(): Promise<void> {
+  if (applying.value || !backend.validateFilterDsl) return;
+  menuOpen.value = false;
+  closeGroupPopup();
+  if (professional.value) {
+    dslDraft.value = cloneSessionFilter(draft.value);
+    draft.value = cloneSessionFilter(simpleDraft.value ?? emptySessionFilter());
+  } else {
+    simpleDraft.value = cloneSessionFilter(draft.value);
+    draft.value = cloneSessionFilter(dslDraft.value ?? toDslFilter(draft.value));
+  }
+  await nextTick();
+  focusInput();
+}
+
+function focusInput(): void {
+  if (professional.value) dslInput.value?.focus();
+  else inputEl.value?.focus();
+}
 
 async function refreshScripts(): Promise<void> {
   try {
@@ -322,7 +393,7 @@ function toggleGroupDirection(): void {
 
 function clearInput(): void {
   draft.value = { ...draft.value, input: "" };
-  inputEl.value?.focus();
+  focusInput();
 }
 
 function onDocumentPointerDown(event: PointerEvent): void {
@@ -355,186 +426,232 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div
-    ref="root"
-    class="filter-bar"
-    :class="{
-      empty: !draft.option,
-      applied: filterActive && !dirty,
-      dirty: dirty && draft.option,
-    }"
-  >
-    <div class="fb-target">
-      <button
-        class="btn fb-target-trigger"
-        :class="{ active: menuOpen }"
-        :aria-expanded="menuOpen"
-        @click="toggleTargetMenu"
-      >
-        <span class="fb-target-label" :title="targetLabel">{{ targetLabel }}</span>
-        <Io5ChevronDown :size="12" />
-      </button>
+  <div ref="root" class="filter-row">
+    <button
+      v-if="backend.validateFilterDsl"
+      class="btn icon fb-professional"
+      :class="{ active: professional }"
+      :aria-pressed="professional"
+      :disabled="applying"
+      :title="t('专业模式')"
+      :aria-label="t('专业模式')"
+      @click="toggleProfessional"
+    >
+      <Io5CodeSlash :size="14" />
+    </button>
 
-      <div v-if="menuOpen" class="fb-menu">
-        <button class="fb-option" :class="{ selected: !draft.option }" @click="selectNone">
-          <span>{{ t("未选择") }}</span>
-          <Io5Checkmark v-if="!draft.option" :size="13" />
+    <div
+      class="filter-bar"
+      :class="{
+        empty: !draft.option,
+        applied: filterActive && !dirty,
+        dirty: dirty && draft.option,
+      }"
+    >
+      <div v-if="!professional" class="fb-target">
+        <button
+          class="btn fb-target-trigger"
+          :class="{ active: menuOpen }"
+          :aria-expanded="menuOpen"
+          @click="toggleTargetMenu"
+        >
+          <span class="fb-target-label" :title="targetLabel">{{ targetLabel }}</span>
+          <Io5ChevronDown :size="12" />
         </button>
 
-        <div class="fb-section">
-          <div class="fb-section-heading">
-            <span>{{ t("列") }}</span>
-            <label class="fb-regex" @click.stop>
-              <input type="checkbox" :checked="columnRegex" @change="setRegex" />
-              <span>{{ t("正则表达式") }}</span>
-            </label>
-          </div>
-        </div>
-
-        <div class="fb-menu-options">
-          <button
-            v-for="column in BUILTIN_COLUMNS"
-            :key="column.kind"
-            class="fb-option"
-            :class="{ selected: selectedColumn?.kind === column.kind }"
-            @click="selectColumn({ kind: column.kind })"
-          >
-            <Io5Text :size="13" class="fb-option-icon" />
-            <span>{{ column.label }}</span>
-            <Io5Checkmark
-              v-if="selectedColumn?.kind === column.kind"
-              :size="13"
-              class="fb-option-check"
-            />
-          </button>
-          <button
-            v-for="script in columnScripts"
-            :key="`column:${script.name}`"
-            class="fb-option"
-            :class="{
-              selected:
-                selectedColumn?.kind === 'script' && selectedColumn.script_name === script.name,
-            }"
-            @click="selectColumn({ kind: 'script', script_name: script.name })"
-          >
-            <Io5CodeSlash :size="13" class="fb-option-icon" />
-            <span class="fb-option-name" :title="scriptTitle(script)">{{
-              scriptLabel(script)
-            }}</span>
-            <Io5Checkmark
-              v-if="selectedColumn?.kind === 'script' && selectedColumn.script_name === script.name"
-              :size="13"
-              class="fb-option-check"
-            />
+        <div v-if="menuOpen" class="fb-menu">
+          <button class="fb-option" :class="{ selected: !draft.option }" @click="selectNone">
+            <span>{{ t("未选择") }}</span>
+            <Io5Checkmark v-if="!draft.option" :size="13" />
           </button>
 
           <div class="fb-section">
             <div class="fb-section-heading">
-              <span>{{ t("过滤脚本") }}</span>
+              <span>{{ t("列") }}</span>
+              <label class="fb-regex" @click.stop>
+                <input type="checkbox" :checked="columnRegex" @change="setRegex" />
+                <span>{{ t("正则表达式") }}</span>
+              </label>
             </div>
-            <div v-if="filterScripts.length === 0" class="fb-empty">{{ t("暂无过滤脚本") }}</div>
+          </div>
+
+          <div class="fb-menu-options">
             <button
-              v-for="script in filterScripts"
-              :key="`filter:${script.name}`"
+              v-for="column in BUILTIN_COLUMNS"
+              :key="column.kind"
+              class="fb-option"
+              :class="{ selected: selectedColumn?.kind === column.kind }"
+              @click="selectColumn({ kind: column.kind })"
+            >
+              <Io5Text :size="13" class="fb-option-icon" />
+              <span>{{ column.label }}</span>
+              <Io5Checkmark
+                v-if="selectedColumn?.kind === column.kind"
+                :size="13"
+                class="fb-option-check"
+              />
+            </button>
+            <button
+              v-for="script in columnScripts"
+              :key="`column:${script.name}`"
               class="fb-option"
               :class="{
                 selected:
-                  draft.option?.kind === 'script' && draft.option.script_name === script.name,
+                  selectedColumn?.kind === 'script' && selectedColumn.script_name === script.name,
               }"
-              @click="selectFilterScript(script.name)"
+              @click="selectColumn({ kind: 'script', script_name: script.name })"
             >
               <Io5CodeSlash :size="13" class="fb-option-icon" />
               <span class="fb-option-name" :title="scriptTitle(script)">{{
                 scriptLabel(script)
               }}</span>
               <Io5Checkmark
-                v-if="draft.option?.kind === 'script' && draft.option.script_name === script.name"
+                v-if="
+                  selectedColumn?.kind === 'script' && selectedColumn.script_name === script.name
+                "
                 :size="13"
                 class="fb-option-check"
               />
             </button>
+
+            <div class="fb-section">
+              <div class="fb-section-heading">
+                <span>{{ t("过滤脚本") }}</span>
+              </div>
+              <div v-if="filterScripts.length === 0" class="fb-empty">{{ t("暂无过滤脚本") }}</div>
+              <button
+                v-for="script in filterScripts"
+                :key="`filter:${script.name}`"
+                class="fb-option"
+                :class="{
+                  selected:
+                    draft.option?.kind === 'script' && draft.option.script_name === script.name,
+                }"
+                @click="selectFilterScript(script.name)"
+              >
+                <Io5CodeSlash :size="13" class="fb-option-icon" />
+                <span class="fb-option-name" :title="scriptTitle(script)">{{
+                  scriptLabel(script)
+                }}</span>
+                <Io5Checkmark
+                  v-if="draft.option?.kind === 'script' && draft.option.script_name === script.name"
+                  :size="13"
+                  class="fb-option-check"
+                />
+              </button>
+            </div>
           </div>
         </div>
       </div>
-    </div>
 
-    <div v-if="draft.option?.kind === 'column'" class="fb-group">
-      <button
-        class="btn icon fb-group-trigger"
-        :class="{ active: groupOpen }"
-        :aria-expanded="groupOpen"
-        :disabled="sessionId === null"
-        :title="t('按当前列分组')"
-        @click="toggleGroupPopup"
-      >
-        <Io5Layers :size="14" />
-      </button>
-      <ColumnGroupPopup
-        v-if="groupOpen && activeGroupCache"
-        :cache="activeGroupCache"
-        :rows="groupRows"
-        :delimiter="columnGroupsState.delimiter"
-        :current-input="draft.input"
-        @select="selectGroup"
-        @toggle-expand="toggleGroupRow"
-        @update:search="setGroupSearch"
-        @update:sort="setGroupSort"
-        @update:delimiter="setGroupDelimiter"
-        @toggle-direction="toggleGroupDirection"
-      />
-    </div>
-
-    <div class="fb-input-wrap">
-      <Io5AlertCircle v-if="regexError" :size="15" class="fb-regex-error" :title="regexError" />
-      <Io5ReturnDownBack
-        v-else-if="dirty && draft.option && !applying"
-        :size="15"
-        class="fb-enter-hint"
-        :title="t('按回车应用')"
-      />
-      <div
-        v-else-if="applying && dirty && draft.option"
-        class="fb-loading"
-        :aria-label="t('正在应用过滤')"
-      >
-        <span class="fb-spinner" />
+      <div v-if="draft.option?.kind === 'column'" class="fb-group">
+        <button
+          class="btn icon fb-group-trigger"
+          :class="{ active: groupOpen }"
+          :aria-expanded="groupOpen"
+          :disabled="sessionId === null"
+          :title="t('按当前列分组')"
+          @click="toggleGroupPopup"
+        >
+          <Io5Layers :size="14" />
+        </button>
+        <ColumnGroupPopup
+          v-if="groupOpen && activeGroupCache"
+          :cache="activeGroupCache"
+          :rows="groupRows"
+          :delimiter="columnGroupsState.delimiter"
+          :current-input="draft.input"
+          @select="selectGroup"
+          @toggle-expand="toggleGroupRow"
+          @update:search="setGroupSearch"
+          @update:sort="setGroupSort"
+          @update:delimiter="setGroupDelimiter"
+          @toggle-direction="toggleGroupDirection"
+        />
       </div>
-      <input
-        ref="inputEl"
-        v-model="draft.input"
-        class="input fb-input mono"
-        :class="{
-          active: filterActive && !dirty,
-          dirty: dirty && draft.option,
-          invalid: regexError,
-        }"
-        :disabled="!draft.option || applying"
-        :placeholder="draft.option ? placeholder : t('请先选择过滤列或脚本')"
-        spellcheck="false"
-        @keyup.enter="apply"
-        @keyup.esc="clearInput"
-      />
-      <button
-        v-if="draft.input && draft.option"
-        class="btn icon fb-clear"
-        :title="t('清空输入，按回车应用')"
-        @click="clearInput"
+
+      <div class="fb-input-wrap" :class="{ dsl: professional }">
+        <span class="fb-indicator">
+          <Io5AlertCircle v-if="regexError" :size="15" class="fb-regex-error" :title="regexError" />
+          <span
+            v-else-if="applying && dirty && draft.option"
+            class="fb-spinner"
+            :aria-label="t('正在应用过滤')"
+          />
+          <Io5Checkmark v-else-if="dslApplied" :size="15" class="fb-ok" :title="t('过滤已应用')" />
+          <Io5ReturnDownBack
+            v-else-if="dirty && draft.option && !applying"
+            :size="15"
+            class="fb-enter-hint"
+            :title="professional && !singleLine ? t('按 Ctrl/Cmd+Enter 应用') : t('按回车应用')"
+          />
+        </span>
+        <DslInput
+          v-if="professional"
+          ref="dslInput"
+          v-model="draft.input"
+          :single-line="singleLine"
+          :disabled="applying"
+          :validation="dslValidation"
+          :column-scripts="columnScripts"
+          :filter-scripts="filterScripts"
+          @apply="apply"
+          @clear="clearInput"
+        />
+        <input
+          v-else
+          ref="inputEl"
+          v-model="draft.input"
+          class="input fb-input mono"
+          :class="{
+            active: filterActive && !dirty,
+            dirty: dirty && draft.option,
+            invalid: regexError,
+          }"
+          :disabled="!draft.option || applying"
+          :placeholder="draft.option ? placeholder : t('请先选择过滤列或脚本')"
+          spellcheck="false"
+          @keyup.enter="apply"
+          @keyup.esc="clearInput"
+        />
+        <button
+          v-if="!professional && draft.input && draft.option"
+          class="btn icon fb-clear"
+          :title="t('清空输入，按回车应用')"
+          @click="clearInput"
+        >
+          <Io5Close :size="13" />
+        </button>
+      </div>
+
+      <span
+        v-if="!syncing"
+        class="fb-local"
+        :title="t('过滤条件只在本地生效，不写入会话配置；分享链接与下次打开不受影响')"
       >
-        <Io5Close :size="13" />
+        <Io5CloudOfflineOutline :size="14" />
+      </span>
+      <button
+        v-if="professional"
+        class="btn icon fb-line-toggle"
+        :aria-pressed="singleLine"
+        :title="singleLine ? t('切换为多行') : t('切换为单行')"
+        :aria-label="singleLine ? t('切换为多行') : t('切换为单行')"
+        @click="singleLine = !singleLine"
+      >
+        <Io5ExpandOutline v-if="singleLine" :size="14" />
+        <Io5ContractOutline v-else :size="14" />
       </button>
     </div>
-
-    <span
-      v-if="!syncing"
-      class="fb-local"
-      :title="t('过滤条件只在本地生效，不写入会话配置；分享链接与下次打开不受影响')"
-    >
-      <Io5CloudOfflineOutline :size="14" />
-    </span>
   </div>
 </template>
 
 <style scoped>
+.filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
 .filter-bar {
   display: flex;
   align-items: center;
@@ -544,7 +661,8 @@ onBeforeUnmount(() => {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg-panel);
-  flex: none;
+  flex: 1;
+  min-width: 0;
   transition:
     background 0.12s,
     border-color 0.12s;
@@ -563,6 +681,20 @@ onBeforeUnmount(() => {
 .filter-bar.applied {
   border-color: var(--accent);
 }
+.fb-professional {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+}
+.fb-professional.active {
+  color: var(--accent);
+  background: var(--bg-hover);
+}
+.fb-line-toggle {
+  flex: none;
+  margin: 0 3px;
+}
 .fb-target {
   position: relative;
   flex: none;
@@ -574,6 +706,8 @@ onBeforeUnmount(() => {
   width: 178px;
   height: 100%;
   justify-content: space-between;
+  padding-top: 0;
+  padding-bottom: 0;
   border: 0;
   border-radius: var(--radius-md) 0 0 var(--radius-md);
   background: transparent;
@@ -712,13 +846,17 @@ button.fb-group-trigger.active {
   align-self: stretch;
   min-width: 0;
 }
+.fb-input-wrap.dsl {
+  padding: 0 6px 0 31px;
+}
 .fb-input {
   flex: 1;
   min-width: 0;
+  height: 28px;
   border: 0;
   border-radius: 0 var(--radius-md) var(--radius-md) 0;
   background: transparent;
-  padding-right: 28px;
+  padding: 0 28px 0 10px;
 }
 .fb-input:focus {
   border-color: transparent;
@@ -732,35 +870,30 @@ button.fb-group-trigger.active {
 .fb-input.active {
   background: transparent;
 }
-.fb-enter-hint {
+.fb-indicator {
   position: absolute;
-  left: 9px;
-  top: 50%;
+  left: 0;
+  top: 0;
+  bottom: 0;
   z-index: 1;
+  width: 31px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.fb-indicator > * {
+  flex: none;
+}
+.fb-enter-hint {
   color: var(--accent);
   pointer-events: none;
   animation: enter-pulse 1.1s ease-in-out infinite;
 }
 .fb-regex-error {
-  position: absolute;
-  left: 9px;
-  top: 50%;
-  z-index: 1;
-  transform: translateY(-50%);
   color: var(--danger);
 }
-.fb-loading {
-  position: absolute;
-  left: 9px;
-  top: 50%;
-  z-index: 1;
-  transform: translateY(-50%);
-  width: 15px;
-  height: 15px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
+.fb-ok {
+  color: var(--success);
 }
 .fb-spinner {
   width: 11px;
@@ -768,6 +901,7 @@ button.fb-group-trigger.active {
   border: 1.5px solid color-mix(in srgb, var(--accent) 35%, transparent);
   border-top-color: var(--accent);
   border-radius: 50%;
+  pointer-events: none;
   animation: fb-spin 0.7s linear infinite;
 }
 @keyframes fb-spin {
@@ -794,17 +928,16 @@ button.fb-group-trigger.active {
   0%,
   100% {
     opacity: 0.6;
-    transform: translateY(-50%) scale(0.82);
+    transform: scale(0.82);
   }
   50% {
     opacity: 1;
-    transform: translateY(-50%) scale(1.24);
+    transform: scale(1.24);
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .fb-enter-hint {
     animation: none;
-    transform: translateY(-50%);
   }
   .fb-spinner {
     animation: none;

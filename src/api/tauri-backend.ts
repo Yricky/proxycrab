@@ -196,6 +196,7 @@ export function createTauriBackend(): Backend {
 
     getLogIds: (request: LogIdsRequest) => call("get_log_ids", { request }),
     getLogViews: (request: LogViewsRequest) => call("get_log_views", { request }),
+    validateFilterDsl: (input: string) => call("validate_filter_dsl", { input }),
     validateFilterRegex: (pattern: string) => call("validate_filter_regex", { pattern }),
     getWebSocketMessages: (sessionId, id, side, afterId, limit = 500) =>
       call("get_websocket_messages", { sessionId, id, side, afterId, limit }),

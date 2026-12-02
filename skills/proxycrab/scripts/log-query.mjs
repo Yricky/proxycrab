@@ -26,6 +26,7 @@ run(async () => {
     "filter-script",
     "input",
     "regex",
+    "dsl",
   ]);
   if (args.help) {
     printHelp(`
@@ -40,6 +41,7 @@ Bounds:
   --max-id ID            Exclusive; scans toward older IDs
 
 Choose at most one filter selector:
+  --dsl EXPRESSION        Column-scoped Boolean query; cannot combine with --input/--regex
   --uri TEXT
   --method TEXT
   --status TEXT
@@ -50,7 +52,8 @@ Choose at most one filter selector:
   --regex                 Use Rust fancy-regex syntax (supports lookaround and backreferences)
 
 With no selector, all captures match. Empty input matches all for column filters; Lua filter
-scripts always execute, including with empty input. Queries never change the Session's persisted filter.
+scripts always execute, including with empty input. Empty DSL matches all. Queries never change
+the Session's persisted filter. DSL example: --dsl "@code(ext'504') & @method(ext'POST')"
 `);
     return;
   }

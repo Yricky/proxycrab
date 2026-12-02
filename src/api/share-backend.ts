@@ -183,6 +183,7 @@ export function createShareBackend(
     listArchivedSessions: async () => [],
     getLogIds: (value) => call("/share-api/logs/ids", json(value)),
     getLogViews: (value) => call("/share-api/logs/views", json(value)),
+    validateFilterDsl: (input) => call("/share-api/validate-filter-dsl", json({ input })),
     validateFilterRegex: (pattern) => call("/share-api/validate-filter-regex", json({ pattern })),
     getWebSocketMessages: (_sessionId, id, side, afterId, limit = 500) =>
       call(

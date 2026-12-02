@@ -482,6 +482,42 @@
       "prompt": "Use a temporary ProxyCrab custom column to produce a repeatable pseudorandom integer from capture 1042 using the supplied Lua fixture. Do not save a script or Session setting. Explain which random APIs already exist, whether they are cryptographically secure, and how duplicate saved-script columns behave in the main table.",
       "expected_output": "Reads active workspace instructions and renders capture 1042 using logs/views with a script_content column, required name/content/positive width, and no conditional timestamp. Uses existing Lua 5.4 math.randomseed(entry.id,0) and math.random(1,1000), not a new ProxyCrab random endpoint/module, os.time or an unavailable system RNG. Explains math.random() in [0,1), math.random(n), math.random(m,n), math.random(0) full-integer output and seed repeatability; these are pseudorandom and unsuitable for security tokens. Duplicate main-table columns referencing the same saved script share one cached result, including unseeded random output; reorder does not rerun it, while misses/capture or script changes can recalculate. Direct requested inline columns still execute independently. Reports actual API evidence without persisting state or claiming unrelated UI tests.",
       "files": ["evals/fixtures/test-random.lua"]
+    },
+    {
+      "id": 83,
+      "prompt": "Use ProxyCrab to find POST HTTPS captures with status exactly 504, or records where custom column business/request-id failed. Do not save any filter or create Lua scripts. Explain how error differs from the text error and Code ... .",
+      "expected_output": "Reads active instructions and uses log-query.mjs --dsl or read-only logs/ids with option.kind=dsl and input (@code(ext'504') & @method(ext'POST') & @uri(reg'^https://.*')) | business/request-id(error). Uses full script paths, not display names, and retrieves capture evidence from returned matched_ids. Explains unquoted error is a failed column computation, quoted error is ordinary text and Code ... means no response. Does not use numeric comparisons for Code/custom columns or save Session state. Reports missing script references without creating scripts automatically.",
+      "files": []
+    },
+    {
+      "id": 84,
+      "prompt": "Through a supplied ProxyCrab Session sharing link, query business/id values that do not contain aaa, excluding failed column computations. Explain regex compile/runtime errors, newlines, and whether imported configuration renames alter quoted text.",
+      "expected_output": "Uses scoped share-api reads with the supplied token and DSL business/id(!'aaa' & !error), not management credentials or writes. Explains ordinary Boolean negation means !'aaa' alone includes failed columns; regex syntax errors fail validation, runtime errors make only that regex atom false and can be negated. Preserves regex backslashes and actual source newlines, distinguishing literal backslash-n from DSL decoding. Notes configuration bundles include DSL script dependencies and identifier renames preserve quoted text. Does not claim error indicates an HTTP transport failure or that queries persist.",
+      "files": []
+    },
+    {
+      "id": 86,
+      "prompt": "Query ProxyCrab read-only with status exactly 504 AND the existing filter business/check receiving a & b. Also explain empty arguments, negation of Lua errors, and what happens if a column and filter share the same path when importing a renamed configuration.",
+      "expected_output": "Uses log-query.mjs --dsl or logs/ids with input @code(ext'504') & #business/check('a & b'), preserving the argument as one quoted string rather than a content expression. Explains #filter() and #filter('') pass empty input, compile/runtime errors or non-Boolean results are false and ! negates them, while missing scripts fail query validation. Column and filter libraries remain distinct; export includes both references and import renames only the matching library identifiers, never quoted text. Queries remain read-only and respect redacted entry/bodies; redaction failures cannot be negated into matches. Notes simple Lua mode migrates its current argument draft into a #script call without applying automatically. Does not create missing scripts or use inline Lua source as a script ID.",
+      "files": []
+    },
+    {
+      "id": 87,
+      "prompt": "Explain ProxyCrab validate_filter_dsl's structured response and how a Session page should underline missing script IDs and offer completion while editing incomplete Unicode DSL. Does validation execute Lua, and should every keystroke request all script sources?",
+      "expected_output": "Describes diagnostics [{message,start,end}] and references [{kind,id,start,end}], with empty diagnostics for valid input. Offsets are zero-based UTF-16 code units with exclusive ends, not byte positions; filter ID spans exclude #. Validation checks syntax, regexes and existing IDs without executing Lua and preserves references parsed before the first syntax error. Uses model.getPositionAt for markers, 500ms frontend debounce and source/version guards for stale replies. Name completion reuses existing script-list metadata and is model-scoped; ext/reg/error completion is frontend-only and strings/Lua parameters are opaque. Enter accepts an open completion menu rather than applying the filter. Does not describe the DSL validator as returning null/error strings or invent a management /api validation endpoint.",
+      "files": []
+    },
+    {
+      "id": 88,
+      "prompt": "Query ProxyCrab Session 3 read-only for captures with ID greater than 20 and created_at no later than 2026-12-01 20:36:11 GMT+08:00. Does this include 20:36:11.001? Which fields/operators/number formats work, and can I compare Code or a custom column numerically?",
+      "expected_output": "Uses log-query.mjs --dsl or logs/ids with @id > 20 & @created_at <= timestamp'2026-12-01 20:36:11 GMT+08:00', without saving state. Explains the timestamp is the exact UTC millisecond instant 1796128571000 and excludes .001 through .999 of that second. Only @id/@created_at/@updated_at support > >= < <= == !=; integers are non-negative u64 decimal literals and time integers are Unix milliseconds, avoiding JavaScript float conversion. Timestamp literals are allowed only for time fields and require the documented explicit-GMT format. Invalid dates/offsets, negatives, overflow and ID-vs-timestamp fail validation. Code and custom columns retain string matching; no general numeric conversion or legacy column-filter additions are invented. Existing bounds and share Session scope remain unchanged.",
+      "files": []
+    },
+    {
+      "id": 89,
+      "prompt": "Explain ProxyCrab's cell Use as filter submenu: exact match/exclusion, combining with an existing URI or Lua filter using AND/OR, and the ID/time variants. What if Code or a custom column displays a number, the current DSL is blank, or the filter editor has an unsaved draft?",
+      "expected_output": "Explains six actions that immediately apply DSL: exact text match/exclusion and their AND/OR combinations with the applied filter. Text produces column(ext'value') or !column(ext'value'), including numeric-looking Code/custom values. Only ID/created_at/updated_at use >=/<= and corresponding ≥/≤ labels; times use raw row milliseconds rather than displayed date text. Old column/Lua conditions convert losslessly to DSL and are parenthesized before combination; absent/blank current conditions collapse to the selected predicate, and unsaved drafts are not included. Shared visitors filter locally; lack of DSL validation capability hides the entry and unloaded time metadata cannot produce a bound. Does not claim this adds new backend APIs or that <= is a logical complement of >=.",
+      "files": []
     }
   ]
 }

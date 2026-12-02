@@ -3514,6 +3514,7 @@ dependencies = [
  "base64 0.23.1",
  "brotli",
  "bytes",
+ "fancy-regex",
  "flate2",
  "fs2",
  "futures",

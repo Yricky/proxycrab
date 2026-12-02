@@ -74,7 +74,7 @@ export type Column = { "kind": "method", width: number, } | { "kind": "uri", wid
 
 export type FilterColumn = { "kind": "method" } | { "kind": "uri" } | { "kind": "code" } | { "kind": "source" } | { "kind": "stage" } | { "kind": "script", script_name: string, };
 
-export type FilterOption = { "kind": "column", column: FilterColumn, regex: boolean, } | { "kind": "script", script_name: string, };
+export type FilterOption = { "kind": "dsl" } | { "kind": "column", column: FilterColumn, regex: boolean, } | { "kind": "script", script_name: string, };
 
 export type SessionFilter = { option: FilterOption | null, input: string, };
 
@@ -83,6 +83,14 @@ export type SessionView = { columns: Array<Column>, filter: SessionFilter, };
 export type CreateSessionRequest = { name?: string | null, description?: string | null, view?: SessionView | null, interceptors?: SessionInterceptors | null, };
 
 export type DeleteCount = { deleted: number, };
+
+export type DslDiagnostic = { message: string, start: number, end: number, };
+
+export type DslReferenceKind = "column" | "filter";
+
+export type DslReference = { kind: DslReferenceKind, id: string, start: number, end: number, };
+
+export type DslValidation = { diagnostics: Array<DslDiagnostic>, references: Array<DslReference>, };
 
 export type ExecuteTemporaryScriptRequest = { content: string, };
 
@@ -108,7 +116,7 @@ export type HttpApiChange = { resources: Array<HttpApiResource>, session_id?: nu
 
 export type LogIdsPayload = { matched_ids: Array<number>, in_progress_ids: Array<number>, };
 
-export type LogFilterOption = { "kind": "column", column: FilterColumn, regex: boolean, } | { "kind": "script", script_name: string, } | { "kind": "script_content", content: string, };
+export type LogFilterOption = { "kind": "dsl" } | { "kind": "column", column: FilterColumn, regex: boolean, } | { "kind": "script", script_name: string, } | { "kind": "script_content", content: string, };
 
 export type LogFilter = { option: LogFilterOption | null, input: string, };
 
@@ -379,6 +387,8 @@ interface ApplicationBackend {
   getLogIds(request: LogIdsRequest): Promise<LogIdsPayload>;
   getLogViews(request: LogViewsRequest): Promise<LogViewsPayload>;
   validateFilterRegex(pattern: string): Promise<string | null>;
+  /** Presence enables the professional DSL filter UI. */
+  validateFilterDsl?(input: string): Promise<DslValidation>;
   getLog(sessionId: number | null, id: number): Promise<LogDetail>;
   replay?(sessionId: number, request: ReplayRequestPayload): Promise<ReplayResult>;
   listAssets(): Promise<AssetMetadata[]>;

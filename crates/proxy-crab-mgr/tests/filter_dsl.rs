@@ -1,0 +1,375 @@
+use proxy_crab_mgr::{MitmManager, ProxyCrabManager, dto::*};
+use proxy_crab_mitm::{ProxyCrab, log_buffer::LogBuffer, model::*, storage::CaptureStore};
+use std::sync::Arc;
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    runtime: Arc<ProxyCrab>,
+    manager: Arc<MitmManager>,
+    sid: u64,
+    first: u64,
+    second: u64,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = ProxyCrab::open(dir.path(), Arc::new(LogBuffer::default())).unwrap();
+        let session = runtime.create_session(NewSession::default()).unwrap();
+        let store = CaptureStore::open(session.id, runtime.workspace().root()).unwrap();
+        let request = |path: &str| RequestData {
+            method: "POST".into(),
+            uri: format!("https://example.com/{path}"),
+            version: "HTTP/1.1".into(),
+            headers: Default::default(),
+            tags: Default::default(),
+        };
+        let first = store.begin("client", &request("first"), "request").unwrap();
+        let second = store
+            .begin("client", &request("second"), "request")
+            .unwrap();
+        let manager = MitmManager::new(runtime.clone());
+        Self {
+            _dir: dir,
+            runtime,
+            manager,
+            sid: session.id,
+            first,
+            second,
+        }
+    }
+    fn query(&self, input: &str) -> LogIdsRequest {
+        LogIdsRequest {
+            session_id: Some(self.sid),
+            filter: Some(
+                SessionFilter {
+                    option: Some(FilterOption::Dsl),
+                    input: input.into(),
+                }
+                .into(),
+            ),
+            ids: None,
+            min_id: None,
+            max_id: None,
+            limit: None,
+        }
+    }
+    fn script(&self, name: &str, content: &str) {
+        self.runtime
+            .workspace()
+            .save_script(
+                ScriptKind::Column,
+                Script {
+                    name: name.into(),
+                    content: content.into(),
+                },
+                false,
+            )
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn structured_validation_checks_library_scoped_ids_and_partial_drafts() {
+    let f = Fixture::new();
+    f.script("business/id", "return nil");
+    f.manager
+        .create_filter_script(ScriptRequest {
+            name: "business/id".into(),
+            content: "return true".into(),
+        })
+        .await
+        .unwrap();
+    let source = "business/id(error) & #business/id() | missing('x') | #missing()";
+    let result = proxy_crab_mgr::validate_filter_dsl(f.manager.as_ref(), source)
+        .await
+        .unwrap();
+    assert_eq!(result.references.len(), 4);
+    assert_eq!(result.diagnostics.len(), 2);
+    for diagnostic in &result.diagnostics {
+        let marked = source
+            .encode_utf16()
+            .skip(diagnostic.start)
+            .take(diagnostic.end - diagnostic.start)
+            .collect::<Vec<_>>();
+        assert_eq!(String::from_utf16(&marked).unwrap(), "missing");
+    }
+    let result = proxy_crab_mgr::validate_filter_dsl(f.manager.as_ref(), "#business/id(")
+        .await
+        .unwrap();
+    assert_eq!(result.references.len(), 1);
+    assert_eq!(result.diagnostics.len(), 1);
+    assert!(result.diagnostics[0].message.contains("quoted string"));
+}
+
+#[tokio::test]
+async fn numeric_fields_use_raw_capture_values_and_keep_api_shapes() {
+    let f = Fixture::new();
+    let millis = 1_796_128_571_000i64;
+    let db = rusqlite::Connection::open(
+        f.runtime
+            .workspace()
+            .root()
+            .join(format!("sessions/{}/captures.db", f.sid)),
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE captures SET created_at=?1, updated_at=?2 WHERE id=?3",
+        rusqlite::params![millis, millis + 2, f.first as i64],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE captures SET created_at=?1, updated_at=?2 WHERE id=?3",
+        rusqlite::params![millis + 1, millis + 3, f.second as i64],
+    )
+    .unwrap();
+    for (source, expected) in [
+        (format!("@id > {}", f.first), vec![f.second]),
+        (
+            "@created_at <= timestamp'2026-12-01 20:36:11 GMT+08:00'".into(),
+            vec![f.first],
+        ),
+        (format!("@updated_at >= {}", millis + 3), vec![f.second]),
+        (format!("@id=={} & @uri('first')", f.first), vec![f.first]),
+    ] {
+        let query = f.query(&source);
+        assert_eq!(
+            f.manager.log_ids(query).await.unwrap().matched_ids,
+            expected,
+            "{source}"
+        );
+        assert!(
+            proxy_crab_mgr::validate_filter_dsl(f.manager.as_ref(), &source)
+                .await
+                .unwrap()
+                .diagnostics
+                .is_empty()
+        );
+    }
+    let filter = SessionFilter {
+        option: Some(FilterOption::Dsl),
+        input: "@created_at <= timestamp'2026-12-01 20:36:11 GMT+08:00'".into(),
+    };
+    f.manager
+        .replace_session_filter(f.sid, filter.clone())
+        .await
+        .unwrap();
+    assert_eq!(f.runtime.session_view(f.sid).unwrap().filter, filter);
+}
+
+#[tokio::test]
+async fn dsl_queries_are_read_only_and_preserve_old_types() {
+    let f = Fixture::new();
+    let before = f.runtime.session_view(f.sid).unwrap();
+    let result = f
+        .manager
+        .log_ids(f.query("@method(ext'POST') & @uri('first') & @code(ext'...')"))
+        .await
+        .unwrap();
+    assert_eq!(result.matched_ids, [f.first]);
+    assert_eq!(f.runtime.session_view(f.sid).unwrap(), before);
+    let result = f.manager.log_ids(f.query(" \n ")).await.unwrap();
+    assert_eq!(result.matched_ids.len(), 2);
+    let mut explicit = f.query("@uri('second')");
+    explicit.ids = Some(vec![f.first, f.second]);
+    assert_eq!(
+        f.manager.log_ids(explicit).await.unwrap().matched_ids,
+        [f.second]
+    );
+    let mut legacy = f.query("");
+    legacy.filter = Some(
+        SessionFilter {
+            option: Some(FilterOption::Column {
+                column: FilterColumn::Uri,
+                regex: false,
+            }),
+            input: "first".into(),
+        }
+        .into(),
+    );
+    assert_eq!(
+        f.manager.log_ids(legacy).await.unwrap().matched_ids,
+        [f.first]
+    );
+}
+
+#[tokio::test]
+async fn column_errors_are_explicit_and_boolean_negation_is_ordinary() {
+    let f = Fixture::new();
+    f.script(
+        "business/id",
+        "if entry.req.uri.path == '/second' then error('failure') end\nreturn 'aaa'",
+    );
+    f.script("bad-syntax", "local =");
+    f.script("empty", "return nil");
+    for (source, ids) in [
+        ("business/id(error)", vec![f.second]),
+        ("business/id('aaa' & !error)", vec![f.first]),
+        ("business/id(!'aaa')", vec![f.second]),
+        ("business/id(!'aaa' & !error)", vec![]),
+        ("bad-syntax(error)", vec![f.first, f.second]),
+        ("empty(ext'' & !error)", vec![f.first, f.second]),
+        ("empty(error)", vec![]),
+    ] {
+        let mut result = f
+            .manager
+            .log_ids(f.query(source))
+            .await
+            .unwrap()
+            .matched_ids;
+        result.sort_unstable();
+        assert_eq!(result, ids, "{source}");
+    }
+}
+
+#[tokio::test]
+async fn top_level_filters_combine_with_columns_and_keep_script_libraries_distinct() {
+    let f = Fixture::new();
+    f.script("business/id", "return entry.req.uri.path");
+    f.manager
+        .create_filter_script(ScriptRequest {
+            name: "business/id".into(),
+            content: "return entry.req.uri.path == (...)".into(),
+        })
+        .await
+        .unwrap();
+    let source = "business/id(ext'/first') & #business/id('/first') | !#business/id('/first') & @uri('second')";
+    let mut ids = f
+        .manager
+        .log_ids(f.query(source))
+        .await
+        .unwrap()
+        .matched_ids;
+    ids.sort_unstable();
+    assert_eq!(ids, [f.first, f.second]);
+    assert!(
+        f.manager
+            .session_view(Some(f.sid))
+            .await
+            .unwrap()
+            .filter
+            .option
+            .is_none()
+    );
+    let filter = SessionFilter {
+        option: Some(FilterOption::Dsl),
+        input: source.into(),
+    };
+    f.manager
+        .replace_session_filter(f.sid, filter.clone())
+        .await
+        .unwrap();
+    for source in ["#missing()", "#business/id(error)"] {
+        assert!(f.manager.log_ids(f.query(source)).await.is_err());
+    }
+    f.manager
+        .delete_filter_script("business/id".into())
+        .await
+        .unwrap();
+    assert!(
+        f.runtime
+            .session_view(f.sid)
+            .unwrap()
+            .filter
+            .option
+            .is_none()
+    );
+    assert!(f.runtime.script(ScriptKind::Column, "business/id").is_ok());
+}
+
+#[tokio::test]
+async fn filter_failures_are_false_and_arguments_are_passed_verbatim() {
+    let f = Fixture::new();
+    for (name, content) in [
+        ("syntax", "local ="),
+        ("runtime", "error('fail')"),
+        ("scalar", "return 'true'"),
+        ("empty", "return (...) == ''"),
+        ("argument", "return (...) == \"it's \\\"quoted\\\"\\nnext\""),
+    ] {
+        // Historical/external files can contain invalid Lua even though API writes validate it.
+        f.runtime
+            .workspace()
+            .save_script(
+                ScriptKind::Filter,
+                Script {
+                    name: name.into(),
+                    content: content.into(),
+                },
+                false,
+            )
+            .unwrap();
+    }
+    for (source, matched) in [
+        ("#syntax()", false),
+        ("!#syntax()", true),
+        ("#runtime()", false),
+        ("!#runtime()", true),
+        ("#scalar()", false),
+        ("!#scalar()", true),
+        ("#empty() & #empty('')", true),
+        ("#argument(\"it's \\\"quoted\\\"\nnext\")", true),
+    ] {
+        let ids = f
+            .manager
+            .log_ids(f.query(source))
+            .await
+            .unwrap()
+            .matched_ids;
+        assert_eq!(ids.len(), if matched { 2 } else { 0 }, "{source}");
+    }
+}
+
+#[tokio::test]
+async fn dsl_persists_validates_and_cleans_deleted_script_references() {
+    let f = Fixture::new();
+    f.script("business/id", "return entry.req.uri.path");
+    let filter = SessionFilter {
+        option: Some(FilterOption::Dsl),
+        input: "business/id(ext'/first')\n & @method(ext'POST')".into(),
+    };
+    let before = f.runtime.session_view(f.sid).unwrap();
+    let saved = f
+        .manager
+        .replace_session_filter(f.sid, filter.clone())
+        .await
+        .unwrap();
+    assert_eq!(saved.columns, before.columns);
+    assert_eq!(saved.filter, filter);
+    let raw: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            f.runtime
+                .workspace()
+                .root()
+                .join(format!("sessions/{}/view.json", f.sid)),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(raw["filter"]["option"]["kind"], "dsl");
+    assert_eq!(raw["filter"]["input"], filter.input);
+    for source in ["@uri('x' | reg'[')", "@unknown('x')", "missing(error)"] {
+        assert!(f.manager.log_ids(f.query(source)).await.is_err());
+        assert!(
+            f.manager
+                .replace_session_filter(
+                    f.sid,
+                    SessionFilter {
+                        option: Some(FilterOption::Dsl),
+                        input: source.into()
+                    }
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(f.runtime.session_view(f.sid).unwrap().filter, filter);
+    }
+    f.manager
+        .delete_column_script("business/id".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        f.runtime.session_view(f.sid).unwrap().filter,
+        SessionFilter::default()
+    );
+}

@@ -264,6 +264,7 @@ export function run(main) {
 
 export function buildRemoteFilter(args, { allowMultiple = false } = {}) {
   const selectors = [
+    ["dsl", "dsl", null],
     ["filter-script", "script", null],
     ["column-script", "column", null],
     ["uri", "column", { kind: "uri" }],
@@ -273,7 +274,7 @@ export function buildRemoteFilter(args, { allowMultiple = false } = {}) {
     ["stage", "column", { kind: "stage" }],
   ].filter(([key]) => args[key] !== undefined);
 
-  if (!allowMultiple && selectors.length > 1) {
+  if ((!allowMultiple || args.dsl !== undefined) && selectors.length > 1) {
     throw new UsageError(
       `only one filter selector is allowed: ${selectors.map(([key]) => `--${key}`).join(", ")}`,
     );
@@ -284,6 +285,12 @@ export function buildRemoteFilter(args, { allowMultiple = false } = {}) {
 
   const [key, kind, column] = selectors[0];
   const value = args[key];
+  if (kind === "dsl") {
+    if (args.input !== undefined || args.regex !== undefined) {
+      throw new UsageError("--dsl cannot be combined with --input or --regex");
+    }
+    return { option: { kind: "dsl" }, input: value };
+  }
   if (kind === "script") {
     return {
       option: { kind: "script", script_name: value },

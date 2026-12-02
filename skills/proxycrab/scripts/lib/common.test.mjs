@@ -76,6 +76,15 @@ test("requestHeaders rejects newline injection", () => {
   }
 });
 
+test("DSL uses input verbatim and rejects conflicting selectors or flags", () => {
+  const source = "@uri(reg'^https://.*')\n & business/id(!error)";
+  assert.deepEqual(buildRemoteFilter({ dsl: source }), { option: { kind: "dsl" }, input: source });
+  assert.deepEqual(buildRemoteFilter({ dsl: "" }), { option: { kind: "dsl" }, input: "" });
+  for (const extra of [{ uri: "abc" }, { "filter-script": "filter" }, { input: "abc" }, { regex: true }]) {
+    assert.throws(() => buildRemoteFilter({ dsl: source, ...extra }), UsageError);
+  }
+});
+
 test("column filters use the regex wire flag", () => {
   assert.deepEqual(
     buildRemoteFilter(parseArgs(["--uri", "^/api", "--regex"])),

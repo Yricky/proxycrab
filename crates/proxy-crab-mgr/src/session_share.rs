@@ -716,6 +716,7 @@ pub fn router(manager: Arc<dyn ProxyCrabManager>, shares: Arc<SessionShareServic
             "/share-api/validate-filter-regex",
             post(validate_filter_regex),
         )
+        .route("/share-api/validate-filter-dsl", post(validate_filter_dsl))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             authorize_share,
@@ -1222,6 +1223,18 @@ fn script_metadata(script: &Script) -> serde_json::Value {
 }
 
 #[derive(Deserialize)]
+struct DslRequest {
+    input: String,
+}
+
+async fn validate_filter_dsl(
+    State(state): State<Arc<ShareState>>,
+    Json(request): Json<DslRequest>,
+) -> Result<Json<serde_json::Value>, ShareApiError> {
+    success(crate::validate_filter_dsl(state.manager.as_ref(), &request.input).await?)
+}
+
+#[derive(Deserialize)]
 struct RegexRequest {
     pattern: String,
 }
@@ -1503,6 +1516,40 @@ mod tests {
                 .contains(&json!({"kind":"all"}))
         );
         assert_ne!(change["redaction_revision"], initial["redaction_revision"]);
+    }
+
+    #[tokio::test]
+    async fn dsl_validation_compiles_all_regex_conditions() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = proxy_crab_mitm::ProxyCrab::open(
+            dir.path(),
+            Arc::new(proxy_crab_mitm::log_buffer::LogBuffer::default()),
+        )
+        .unwrap();
+        let state = Arc::new(ShareState {
+            manager: crate::MitmManager::new(runtime),
+            shares: SessionShareService::new(),
+        });
+        for (input, valid) in [
+            ("@uri(reg'(?i)abc')", true),
+            ("@uri('x' | reg'[')", false),
+            ("", true),
+        ] {
+            let Json(body) = validate_filter_dsl(
+                State(state.clone()),
+                Json(DslRequest {
+                    input: input.into(),
+                }),
+            )
+            .await
+            .map_err(|error| error.0)
+            .unwrap();
+            assert_eq!(
+                body["data"]["diagnostics"].as_array().unwrap().is_empty(),
+                valid
+            );
+            assert!(body["data"]["references"].is_array());
+        }
     }
 
     #[tokio::test]

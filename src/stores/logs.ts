@@ -173,7 +173,10 @@ export function createLogsStore() {
     get filterActive(): boolean {
       return (
         this.appliedFilter.option !== null &&
-        (this.appliedFilter.option.kind === "script" || this.appliedFilter.input.length > 0)
+        (this.appliedFilter.option.kind === "script" ||
+          (this.appliedFilter.option.kind === "dsl"
+            ? this.appliedFilter.input.trim().length > 0
+            : this.appliedFilter.input.length > 0))
       );
     },
 
@@ -595,7 +598,9 @@ export function createLogsStore() {
     async syncSessionView(change: HttpApiChange): Promise<void> {
       const sessionId = logsStore.sessionId;
       if (sessionId === null) return;
-      const all = resourceKinds(change).includes("all");
+      const resources = resourceKinds(change);
+      const all = resources.includes("all");
+      const filtersChanged = resources.includes("filter_scripts");
       const names = new Set(
         change.resources.flatMap((resource) =>
           resource.kind === "column_scripts" ? resource.names : [],
@@ -608,9 +613,11 @@ export function createLogsStore() {
       const refreshFilter =
         all ||
         (this.filterActive &&
-          option?.kind === "column" &&
-          option.column.kind === "script" &&
-          names.has(option.column.script_name));
+          ((option?.kind === "dsl" && (names.size > 0 || filtersChanged)) ||
+            (option?.kind === "script" && filtersChanged) ||
+            (option?.kind === "column" &&
+              option.column.kind === "script" &&
+              names.has(option.column.script_name))));
       try {
         const view = await backend.getSessionView(sessionId);
         if (logsStore.sessionId !== sessionId) return;
@@ -748,6 +755,7 @@ export function createLogsStore() {
     if (
       resources.includes("all") ||
       resources.includes("session_view") ||
+      resources.includes("filter_scripts") ||
       resources.includes("column_scripts")
     ) {
       void logsStore.syncSessionView(change);

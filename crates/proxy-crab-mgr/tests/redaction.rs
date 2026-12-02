@@ -150,6 +150,115 @@ fn column(column: FilterColumn) -> FilterOption {
 }
 
 #[tokio::test]
+async fn dsl_uses_redacted_uri_and_custom_column_bodies() {
+    let f = Fixture::new(MASK).await;
+    f.manager
+        .create_column_script(ScriptRequest {
+            name: "body-text".into(),
+            content: "return entry.req.body:as_string()".into(),
+        })
+        .await
+        .unwrap();
+    let reader = f.manager.reader(Some("mask"), "/api/logs/ids").unwrap();
+    for source in [
+        "@uri('secret')",
+        "@uri('safe') & body-text('secret request')",
+    ] {
+        assert!(
+            reader
+                .log_ids(f.ids(FilterOption::Dsl, source))
+                .await
+                .unwrap()
+                .matched_ids
+                .is_empty()
+        );
+    }
+    assert_eq!(
+        reader
+            .log_ids(f.ids(
+                FilterOption::Dsl,
+                "@uri('safe') & body-text(ext'masked request' & !error)"
+            ))
+            .await
+            .unwrap()
+            .matched_ids,
+        [f.id]
+    );
+
+    let failed = Fixture::new("error('redaction failed')").await;
+    failed
+        .manager
+        .create_column_script(ScriptRequest {
+            name: "body-text".into(),
+            content: "return entry.req.body:as_string()".into(),
+        })
+        .await
+        .unwrap();
+    let reader = failed
+        .manager
+        .reader(Some("mask"), "/api/logs/ids")
+        .unwrap();
+    assert!(
+        reader
+            .log_ids(failed.ids(FilterOption::Dsl, "body-text(error)"))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn dsl_filter_calls_use_redacted_bodies_and_negation_cannot_hide_redaction_failure() {
+    let f = Fixture::new(MASK).await;
+    let script = "return entry.req.body:as_string() == (...)";
+    f.manager
+        .create_filter_script(ScriptRequest {
+            name: "body-match".into(),
+            content: script.into(),
+        })
+        .await
+        .unwrap();
+    let reader = f.manager.reader(Some("mask"), "/api/logs/ids").unwrap();
+    assert_eq!(
+        reader
+            .log_ids(f.ids(
+                FilterOption::Dsl,
+                "#body-match('masked request') & @uri('safe')"
+            ))
+            .await
+            .unwrap()
+            .matched_ids,
+        [f.id]
+    );
+    assert!(
+        reader
+            .log_ids(f.ids(FilterOption::Dsl, "#body-match('secret request')"))
+            .await
+            .unwrap()
+            .matched_ids
+            .is_empty()
+    );
+    let failed = Fixture::new("error('redaction failed')").await;
+    failed
+        .manager
+        .create_filter_script(ScriptRequest {
+            name: "body-match".into(),
+            content: script.into(),
+        })
+        .await
+        .unwrap();
+    let reader = failed
+        .manager
+        .reader(Some("mask"), "/api/logs/ids")
+        .unwrap();
+    assert!(
+        reader
+            .log_ids(failed.ids(FilterOption::Dsl, "!#body-match('x')"))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn temporary_filter_uses_redacted_headers_and_bodies() {
     let f = Fixture::new(MASK).await;
     let reader = f.manager.reader(Some("mask"), "/api/logs/ids").unwrap();
@@ -188,6 +297,72 @@ async fn temporary_filter_uses_redacted_headers_and_bodies() {
             .uri
             .contains("secret")
     );
+}
+
+#[tokio::test]
+async fn shared_dsl_is_scoped_redacted_and_query_only() {
+    let f = Fixture::new(MASK).await;
+    f.manager
+        .create_filter_script(ScriptRequest {
+            name: "body-match".into(),
+            content: "return entry.req.body:as_string() == (...)".into(),
+        })
+        .await
+        .unwrap();
+    let manager: Arc<dyn ProxyCrabManager> = f.manager.clone();
+    let shares = SessionShareService::new();
+    let share = shares
+        .enable_with_script(&manager, f.sid, Some("mask".into()))
+        .await
+        .unwrap();
+    let app = proxy_crab_mgr::session_share::router(manager, shares);
+    let token = share.token.unwrap();
+    let numeric = format!("@id == {} & @created_at > 0 & @updated_at >= 0", f.id);
+    for (source, expected) in [
+        (numeric.as_str(), vec![f.id]),
+        (
+            "@uri('safe') & @code(ext'200') & #body-match('masked request')",
+            vec![f.id],
+        ),
+        ("@uri('secret')", vec![]),
+    ] {
+        let response = app.clone().oneshot(Request::builder().method("POST")
+            .uri(format!("/share-api/logs/ids?token={token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::json!({
+                "session_id": 999, "filter": {"option": {"kind": "dsl"}, "input": source}
+            }).to_string())).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["data"]["matched_ids"], serde_json::json!(expected));
+    }
+    assert!(
+        f.manager
+            .session_view(Some(f.sid))
+            .await
+            .unwrap()
+            .filter
+            .option
+            .is_none()
+    );
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/share-api/validate-filter-dsl?token={token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"input":"@uri(reg'[')"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert!(body["data"]["diagnostics"][0]["message"].is_string());
+    assert!(body["data"]["references"].is_array());
 }
 
 #[tokio::test]

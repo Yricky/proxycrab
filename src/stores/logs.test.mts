@@ -658,6 +658,41 @@ test("changed column scripts re-evaluate a local filter even when the column is 
   expect(backend.getLogIds).toHaveBeenCalledWith(expect.objectContaining({ filter }));
 });
 
+test("DSL refreshes after hidden column script changes and whitespace DSL is inactive", async () => {
+  const filter = { option: { kind: "dsl" as const }, input: "status(ext'ok') & @uri('api')" };
+  logs.appliedFilter = filter;
+  logs.ids = [1];
+  records.set(2, "success");
+  await emitChange({ resources: [{ kind: "column_scripts", names: ["status"] }] });
+  await flush();
+  expect(logs.ids).toEqual([2]);
+  expect(logs.appliedFilter).toEqual(filter);
+  expect(backend.getLogIds).toHaveBeenCalledWith(expect.objectContaining({ filter }));
+  logs.appliedFilter = { option: { kind: "dsl" }, input: " \n\t " };
+  expect(logs.filterActive).toBe(false);
+});
+
+test.each(["dsl", "script"] as const)(
+  "filter-script changes refresh local %s membership",
+  async (kind) => {
+    const filter =
+      kind === "dsl"
+        ? { option: { kind: "dsl" as const }, input: "#business/filter('argument')" }
+        : {
+            option: { kind: "script" as const, script_name: "business/filter" },
+            input: "argument",
+          };
+    logs.appliedFilter = filter;
+    logs.ids = [1];
+    records.set(2, "success");
+    await emitChange({ resources: [{ kind: "filter_scripts" }] });
+    await flush();
+    expect(logs.ids).toEqual([2]);
+    expect(logs.appliedFilter).toEqual(filter);
+    expect(backend.getLogIds).toHaveBeenCalledWith(expect.objectContaining({ filter }));
+  },
+);
+
 test.each(["all", "other-session", "builtins"] as const)(
   "column cache invalidation handles %s",
   async (scenario) => {

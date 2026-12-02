@@ -8,6 +8,7 @@ use fancy_regex::Regex;
 use proxy_crab_mitm::{
     ProxyCrab, ReplayBody, ReplayError, ReplayRequest,
     asset::{Asset, AssetError, AssetUpload},
+    dsl::{DslQuery, NumericColumn},
     lua::{CaptureBodyAccess, ColumnEvaluator, FilterEvaluator},
     model::{
         AppConfig, BreakpointListFilter, BreakpointSummary, CaptureDetail, CaptureOutcome,
@@ -43,6 +44,47 @@ use tokio::sync::{Semaphore, broadcast, watch};
 
 pub(crate) mod redaction;
 use redaction::{ReadPolicy, ReadRedactor};
+
+/// Validate syntax and referenced script identities without executing Lua or reading captures.
+pub async fn validate_filter_dsl(
+    manager: &dyn ProxyCrabManager,
+    input: &str,
+) -> ManagerResult<proxy_crab_mitm::dsl::DslValidation> {
+    use proxy_crab_mitm::dsl::{DslDiagnostic, DslReferenceKind};
+    let mut validation = proxy_crab_mitm::dsl::validate_dsl(input);
+    let mut checked = HashMap::new();
+    for reference in &validation.references {
+        let key = (reference.kind, reference.id.as_str());
+        let exists = if let Some(exists) = checked.get(&key) {
+            *exists
+        } else {
+            let result = match reference.kind {
+                DslReferenceKind::Column => manager.column_script(reference.id.clone()).await,
+                DslReferenceKind::Filter => manager.filter_script(reference.id.clone()).await,
+            };
+            let exists = match result {
+                Ok(_) => true,
+                Err(error) if error.code == ErrorCode::NotFound => false,
+                Err(error) => return Err(error),
+            };
+            checked.insert(key, exists);
+            exists
+        };
+        if !exists {
+            let kind = if reference.kind == DslReferenceKind::Column {
+                "column"
+            } else {
+                "filter"
+            };
+            validation.diagnostics.push(DslDiagnostic {
+                message: format!("unknown {kind} script: {}", reference.id),
+                start: reference.start,
+                end: reference.end,
+            });
+        }
+    }
+    Ok(validation)
+}
 
 const MAX_BLOCKING_MANAGEMENT_TASKS: usize = 8;
 
@@ -290,6 +332,11 @@ pub struct MitmManager {
 
 enum PreparedFilter {
     All,
+    Dsl {
+        query: DslQuery,
+        scripts: HashMap<String, PreparedColumnScript>,
+        filters: HashMap<String, Result<FilterEvaluator, String>>,
+    },
     Column {
         column: FilterColumn,
         input: String,
@@ -422,6 +469,38 @@ impl MitmManager {
         }
         match &filter.option {
             None => Ok(PreparedFilter::All),
+            Some(LogFilterOption::Dsl) => {
+                let query = DslQuery::parse(&filter.input).map_err(ManagerError::bad_request)?;
+                let mut scripts = HashMap::new();
+                for name in query.script_names(ScriptKind::Column) {
+                    let script = runtime
+                        .script(ScriptKind::Column, name)
+                        .map_err(map_error)?;
+                    scripts.insert(
+                        name.to_owned(),
+                        PreparedColumnScript {
+                            evaluator: ColumnEvaluator::new(&script.content, &script.name)
+                                .map_err(|error| error.to_string()),
+                        },
+                    );
+                }
+                let mut filters = HashMap::new();
+                for name in query.script_names(ScriptKind::Filter) {
+                    let script = runtime
+                        .script(ScriptKind::Filter, name)
+                        .map_err(map_error)?;
+                    filters.insert(
+                        name.to_owned(),
+                        FilterEvaluator::new(&script.content, &script.name)
+                            .map_err(|error| error.to_string()),
+                    );
+                }
+                Ok(PreparedFilter::Dsl {
+                    query,
+                    scripts,
+                    filters,
+                })
+            }
             Some(LogFilterOption::Column { column, regex }) => {
                 let script = match column {
                     FilterColumn::Script { script_name } => {
@@ -479,6 +558,39 @@ impl MitmManager {
     {
         Ok(match filter {
             PreparedFilter::All => true,
+            PreparedFilter::Dsl {
+                query,
+                scripts,
+                filters,
+            } => {
+                // This handle is lazy: actual bodies are read only by a reached Lua call.
+                let bodies = body_access();
+                query.matches(
+                    |column| {
+                        let script = match column {
+                            FilterColumn::Script { script_name } => scripts.get(script_name),
+                            _ => None,
+                        };
+                        Self::filter_column_value(column, item, script, || bodies.clone())
+                    },
+                    |name, input| {
+                        filters
+                            .get(name)
+                            .and_then(|evaluator| evaluator.as_ref().ok())
+                            .and_then(|evaluator| {
+                                evaluator
+                                    .evaluate_with_bodies(input, item, bodies.clone())
+                                    .ok()
+                            })
+                            .unwrap_or(false)
+                    },
+                    |column| match column {
+                        NumericColumn::Id => item.id,
+                        NumericColumn::CreatedAt => item.created_at,
+                        NumericColumn::UpdatedAt => item.updated_at,
+                    },
+                )
+            }
             PreparedFilter::Script { script, input } => {
                 let result =
                     script
@@ -503,34 +615,41 @@ impl MitmManager {
                 regex,
                 script,
             } => {
-                let value = match column {
-                    FilterColumn::Method => item.request.method.clone(),
-                    FilterColumn::Uri => item.request.uri.clone(),
-                    FilterColumn::Code => item
-                        .response
-                        .as_ref()
-                        .map(|response| response.status.to_string())
-                        .unwrap_or_else(|| "...".into()),
-                    FilterColumn::Source => item.source.clone(),
-                    FilterColumn::Stage => item.stage.clone(),
-                    FilterColumn::Script { .. } => {
-                        let Some(script) = script else {
-                            return Ok(false);
-                        };
-                        let Ok(evaluator) = &script.evaluator else {
-                            return Ok(false);
-                        };
-                        let Ok(value) = evaluator.evaluate_with_bodies(item, body_access()) else {
-                            return Ok(false);
-                        };
-                        value
-                    }
+                let Some(value) =
+                    Self::filter_column_value(column, item, script.as_ref(), body_access)
+                else {
+                    return Ok(false);
                 };
                 regex.as_ref().map_or_else(
                     || value.contains(input),
                     |regex| regex.is_match(&value).unwrap_or(false),
                 )
             }
+        })
+    }
+
+    fn filter_column_value(
+        column: &FilterColumn,
+        item: &CaptureSummary,
+        script: Option<&PreparedColumnScript>,
+        body_access: impl FnOnce() -> CaptureBodyAccess,
+    ) -> Option<String> {
+        Some(match column {
+            FilterColumn::Method => item.request.method.clone(),
+            FilterColumn::Uri => item.request.uri.clone(),
+            FilterColumn::Code => item
+                .response
+                .as_ref()
+                .map(|response| response.status.to_string())
+                .unwrap_or_else(|| "...".into()),
+            FilterColumn::Source => item.source.clone(),
+            FilterColumn::Stage => item.stage.clone(),
+            FilterColumn::Script { .. } => script?
+                .evaluator
+                .as_ref()
+                .ok()?
+                .evaluate_with_bodies(item, body_access())
+                .ok()?,
         })
     }
 
@@ -560,7 +679,15 @@ impl MitmManager {
                     value.request.uri = redactor.uri(&item.request.uri)?;
                     sanitized = Some(value);
                 }
-                PreparedFilter::Script { .. }
+                PreparedFilter::Dsl {
+                    scripts, filters, ..
+                } if scripts.is_empty() && filters.is_empty() => {
+                    let mut value = item.clone();
+                    value.request.uri = redactor.uri(&item.request.uri)?;
+                    sanitized = Some(value);
+                }
+                PreparedFilter::Dsl { .. }
+                | PreparedFilter::Script { .. }
                 | PreparedFilter::Column {
                     column: FilterColumn::Script { .. },
                     ..
@@ -967,14 +1094,20 @@ impl ProxyCrabManager for MitmManager {
         let policy = self.read_policy.clone();
         self.run_blocking("log ID", move || {
             let prepared = Self::prepare_filter(&runtime, &filter)?;
-            let needs_redaction = matches!(
-                &prepared,
+            let needs_redaction = match &prepared {
+                PreparedFilter::Dsl { query, .. } => {
+                    !query.script_names(ScriptKind::Filter).is_empty()
+                        || query.columns().iter().any(|column| {
+                            matches!(column, FilterColumn::Uri | FilterColumn::Script { .. })
+                        })
+                }
                 PreparedFilter::Script { .. }
-                    | PreparedFilter::Column {
-                        column: FilterColumn::Uri | FilterColumn::Script { .. },
-                        ..
-                    }
-            );
+                | PreparedFilter::Column {
+                    column: FilterColumn::Uri | FilterColumn::Script { .. },
+                    ..
+                } => true,
+                _ => false,
+            };
             let redactor = if needs_redaction {
                 ReadRedactor::prepare(&policy)?
             } else {

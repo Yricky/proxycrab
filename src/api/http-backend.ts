@@ -225,6 +225,8 @@ export function createHttpBackend(
     getLogIds: (requestValue: LogIdsRequest) => call("/api/logs/ids", json("POST", requestValue)),
     getLogViews: (requestValue: LogViewsRequest) =>
       call("/api/logs/views", json("POST", requestValue)),
+    validateFilterDsl: (input: string) =>
+      call("/ui-api/validate-filter-dsl", json("POST", { input })),
     validateFilterRegex: (pattern: string) =>
       call("/ui-api/validate-filter-regex", json("POST", { pattern })),
     getWebSocketMessages: (sessionId, id, side, afterId, limit = 500) =>

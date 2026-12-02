@@ -67,7 +67,7 @@ pub struct SessionView {
     pub filter: SessionFilter,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[ts(export)]
 pub enum FilterColumn {
@@ -83,6 +83,7 @@ pub enum FilterColumn {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[ts(export)]
 pub enum FilterOption {
+    Dsl,
     Column {
         column: FilterColumn,
         #[serde(default)]

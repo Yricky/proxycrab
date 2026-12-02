@@ -1,19 +1,25 @@
 import { onMounted, ref, watch } from "vue";
 import type { Backend } from "../api/backend";
 import type { Column } from "../api/generated/Column";
-import type { FilterColumn } from "../api/generated/FilterColumn";
 import type { HttpApiChange } from "../api/generated/HttpApiChange";
 import type { Script } from "../api/types";
 import type { LogsStore } from "../stores/logs";
 import { resourceKinds, useBackendChanges } from "../utils/api-changes";
 import { columnKey } from "../utils/column-key";
+import { dslString, toDslFilter } from "../utils/filter-dsl";
 import { scriptLabel, scriptTitle } from "../utils/script-label";
 import { copyText as writeClipboardText } from "../utils/clipboard";
 import { buildSessionShareLinks } from "../utils/session-share";
 import { moveColumn } from "../utils/log-canvas";
 import { appStore, reportError } from "../stores/app";
 import { sessionsStore } from "../stores/sessions";
-import { confirmDialog, openCellPopup, closeCellPopup, openContextMenu, openMenuAt } from "../stores/dialog";
+import {
+  confirmDialog,
+  openCellPopup,
+  closeCellPopup,
+  openContextMenu,
+  openMenuAt,
+} from "../stores/dialog";
 import type { MenuItem } from "../stores/dialog";
 import { openColumnManager } from "../windows/launcher";
 import { t } from "../i18n";
@@ -313,19 +319,63 @@ export function useLogTableActions(backend: Backend, logs: LogsStore) {
         action: () => openCellPopup(ctx.value!, ctx.anchor.x, ctx.anchor.y),
       });
       const column = ctx.cellIndex === null ? undefined : logs.columns[ctx.cellIndex];
-      if (column && column.kind !== "created_at" && column.kind !== "updated_at") {
-        const filterColumn: FilterColumn =
-          column.kind === "script"
-            ? { kind: "script", script_name: column.script_name }
-            : { kind: column.kind };
+      const numericId =
+        ctx.cellIndex === -1
+          ? "id"
+          : column?.kind === "created_at" || column?.kind === "updated_at"
+            ? column.kind
+            : null;
+      const numericValue =
+        numericId === "id"
+          ? ctx.rowId
+          : numericId
+            ? logs.rowsById.get(ctx.rowId)?.[numericId]
+            : undefined;
+      const id = numericId
+        ? `@${numericId}`
+        : column?.kind === "script"
+          ? column.script_name
+          : column
+            ? `@${column.kind}`
+            : null;
+      if (backend.validateFilterDsl && id && (!numericId || numericValue !== undefined)) {
+        const sessionId = logs.sessionId;
+        const match = numericId ? `${id} >= ${numericValue}` : `${id}(ext${dslString(ctx.value)})`;
+        const exclude = numericId ? `${id} <= ${numericValue}` : `!${match}`;
+        const apply = (condition: string, operator?: "&" | "|") => {
+          if (logs.sessionId !== sessionId) return;
+          const current =
+            logs.appliedFilter.option?.kind === "dsl"
+              ? logs.appliedFilter.input
+              : toDslFilter(logs.appliedFilter).input;
+          void logs.applyFilter({
+            option: { kind: "dsl" },
+            input: operator && current.trim() ? `(${current}) ${operator} ${condition}` : condition,
+          });
+        };
         items.push({
           label: t("作为过滤条件"),
           icon: Io5Filter,
-          action: () =>
-            void logs.applyFilter({
-              option: { kind: "column", column: filterColumn, regex: false },
-              input: ctx.value!,
-            }),
+          children: [
+            { label: numericId ? t("≥此项") : t("精确匹配"), action: () => apply(match) },
+            { label: numericId ? t("≤此项") : t("精确排除"), action: () => apply(exclude) },
+            {
+              label: numericId ? t("当前条件&≥此项") : t("当前条件&精确匹配"),
+              action: () => apply(match, "&"),
+            },
+            {
+              label: numericId ? t("当前条件&≤此项") : t("当前条件&精确排除"),
+              action: () => apply(exclude, "&"),
+            },
+            {
+              label: numericId ? t("当前条件 or ≥此项") : t("当前条件 or 精确匹配"),
+              action: () => apply(match, "|"),
+            },
+            {
+              label: numericId ? t("当前条件 or ≤此项") : t("当前条件 or 精确排除"),
+              action: () => apply(exclude, "|"),
+            },
+          ],
         });
       }
     }

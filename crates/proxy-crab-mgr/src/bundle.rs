@@ -181,6 +181,18 @@ fn dependencies(view: &SessionView, chains: &SessionInterceptors) -> Result<BTre
         }
     }
     match &view.filter.option {
+        Some(FilterOption::Dsl) => {
+            let query = proxy_crab_mitm::dsl::DslQuery::parse(&view.filter.input)
+                .map_err(anyhow::Error::msg)?;
+            for (library, kind) in [
+                ("column", proxy_crab_mitm::model::ScriptKind::Column),
+                ("filter", proxy_crab_mitm::model::ScriptKind::Filter),
+            ] {
+                for name in query.script_names(kind) {
+                    paths.insert(script_path(library, name)?);
+                }
+            }
+        }
         Some(FilterOption::Script { script_name }) => {
             paths.insert(script_path("filter", script_name)?);
         }
@@ -548,7 +560,7 @@ impl BundleImports {
                             bail!("rename target exists: {target}");
                         }
                         for param in &mut params {
-                            rename(param, kind, old.strip_suffix(".lua").unwrap(), name);
+                            rename(param, kind, old.strip_suffix(".lua").unwrap(), name)?;
                         }
                     }
                     _ => bail!("invalid conflict action"),
@@ -602,7 +614,7 @@ impl BundleImports {
         })
     }
 }
-fn rename(param: &mut NewSession, kind: &str, old: &str, name: &str) {
+fn rename(param: &mut NewSession, kind: &str, old: &str, name: &str) -> Result<()> {
     let view = param.view.as_mut().unwrap();
     let chains = param.interceptors.as_mut().unwrap();
     let change = |s: &mut String| {
@@ -642,6 +654,19 @@ fn rename(param: &mut NewSession, kind: &str, old: &str, name: &str) {
         }
         _ => {}
     }
+    if matches!(view.filter.option, Some(FilterOption::Dsl)) {
+        let script_kind = match kind {
+            "column" => Some(proxy_crab_mitm::model::ScriptKind::Column),
+            "filter" => Some(proxy_crab_mitm::model::ScriptKind::Filter),
+            _ => None,
+        };
+        if let Some(script_kind) = script_kind {
+            let query = proxy_crab_mitm::dsl::DslQuery::parse(&view.filter.input)
+                .map_err(anyhow::Error::msg)?;
+            view.filter.input = query.rename_script(&view.filter.input, script_kind, old, name);
+        }
+    }
+    Ok(())
 }
 fn random_id() -> Result<String> {
     let mut bytes = [0u8; 32];
@@ -916,6 +941,43 @@ mod tests {
             b"new"
         );
     }
+    #[test]
+    fn dsl_bundle_dependencies_and_rename_are_identifier_scoped() {
+        let mut param = NewSession {
+            view: Some(SessionView {
+                columns: vec![],
+                filter: proxy_crab_mitm::model::SessionFilter {
+                    option: Some(FilterOption::Dsl),
+                    input: "business/id('business/id') | #business/id('business/id')".into(),
+                },
+            }),
+            interceptors: Some(SessionInterceptors::default()),
+            ..Default::default()
+        };
+        let paths = dependencies(
+            param.view.as_ref().unwrap(),
+            param.interceptors.as_ref().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            paths.into_iter().collect::<Vec<_>>(),
+            [
+                "scripts/column/business/id.lua",
+                "scripts/filter/business/id.lua"
+            ]
+        );
+        rename(&mut param, "column", "business/id", "imported/id").unwrap();
+        assert_eq!(
+            param.view.as_ref().unwrap().filter.input,
+            "imported/id('business/id') | #business/id('business/id')"
+        );
+        rename(&mut param, "filter", "business/id", "imported/filter").unwrap();
+        assert_eq!(
+            param.view.unwrap().filter.input,
+            "imported/id('business/id') | #imported/filter('business/id')"
+        );
+    }
+
     #[test]
     fn selected_intents_do_not_import_unaccepted_resources() {
         let dir = tempfile::tempdir().unwrap();

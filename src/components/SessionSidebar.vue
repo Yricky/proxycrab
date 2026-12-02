@@ -536,7 +536,7 @@ watch(sidebarWidth, () => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px;
+  padding: 7.25px 12px;
 }
 .sb-title {
   font-size: 13px;

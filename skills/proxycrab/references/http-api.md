@@ -501,6 +501,7 @@ query parameters are present). JSON success responses use `{"ok":true,"data":…
 | `GET /share-api/logs/{id}/interceptors/{execution_id}/snapshot` | Same interceptor-entry snapshot JSON as the management equivalent. Use an execution ID from log detail. |
 | `GET /share-api/column-scripts` | Script metadata array `{name, display_name, content:"", revision}`; `revision` is the source SHA-256 and changes on source-only edits. Library source is not exposed. |
 | `GET /share-api/filter-scripts` | Filter metadata array `{name, display_name, content:""}`; library source is not exposed. |
+| `POST /share-api/validate-filter-dsl` | `{"input":"…"}`; data is `{diagnostics:[{message,start,end}],references:[{kind,id,start,end}]}`. Empty diagnostics means valid syntax/regexes and existing script IDs. Ranges are zero-based UTF-16 offsets with exclusive ends; partial references survive syntax errors. No Lua execution. |
 | `POST /share-api/validate-filter-regex` | `{"pattern":"…"}`; data is `null` for a valid Rust `fancy-regex` pattern (including lookaround), otherwise a validation error string. |
 
 The SSE stream sends keepalive comments every 15 seconds and revalidates share access on events
@@ -637,6 +638,25 @@ unfinished records from earlier runs are excluded. Keep re-evaluating those IDs 
 When an ID leaves `in_progress_ids`, re-evaluate it once more and use that final `matched_ids`
 membership; current activity still comes only from `ProxyStatus.running.active_netlog`.
 
+### DSL with `POST /api/logs/ids`
+
+`LogFilterOption` and saved `FilterOption` accept `{ "kind": "dsl" }`; the expression is in
+`input`, for example `@code(ext'504') & @method(ext'POST')`. Empty/whitespace-only DSL
+matches all. Existing options remain compatible. The same filter works on share reads and
+`PUT /api/sessions/{id}/filter`, but ID queries never save it.
+
+See [DSL reference](filter-dsl.md) for two-layer Boolean grammar, literal escaping, full custom
+script paths, `error` and regex failure semantics. Top-level `#filter-script('argument')` calls
+named Lua filters and combines with column predicates; `#filter()` passes empty input. Arguments
+are one quoted string using DSL escaping. Compile/runtime errors or non-Boolean results are false;
+missing references fail validation. DSL uses the caller's redacted column values and Lua bodies.
+
+Top-level numeric comparisons are limited to `@id`, `@created_at`, `@updated_at`, with
+`> >= < <= == !=` and non-negative u64 decimal integers. Time integers are Unix milliseconds;
+time fields also accept `timestamp'YYYY-MM-DD HH:mm:ss GMT±HH:mm'`, parsed to a UTC instant at `.000`
+milliseconds. Code/string/custom columns do not support numeric comparisons. API shapes, bounds,
+share scope and persistence rules are unchanged; see the DSL reference for precision and validation.
+
 ### Inline Lua with `POST /api/logs/ids`
 
 The query uses independent `LogFilter` / `LogFilterOption` types. In addition to existing column
@@ -662,7 +682,7 @@ whole query with `bad_request`; per-record failures identify the log ID. Named `
 retain their non-match-on-error behavior.
 
 The same option works on `POST /share-api/logs/ids` within the shared Session and redaction policy.
-It is query-only: the common `FilterOption` and `SessionFilter` types are unchanged and Session
+It is query-only: `script_content` is not part of the saved `FilterOption` and Session
 filter writes reject it. Nothing is saved and the Session's saved filter is not combined.
 Use `scripts/log-filter.mjs --session-id 3 --file /tmp/filter.lua` for an unsaved query.
 The named debug route is removed; `filter-debug.mjs` reads source then uses a single-ID range

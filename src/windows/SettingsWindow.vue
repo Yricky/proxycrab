@@ -199,6 +199,10 @@ async function openDevtools(): Promise<void> {
   }
 }
 
+function reloadWindow(): void {
+  window.location.reload();
+}
+
 async function savePermissions(): Promise<void> {
   if (!selectedIdentityId.value || !permissionDirty.value || savingPermissions.value) return;
   savingPermissions.value = true;
@@ -490,7 +494,10 @@ onBeforeUnmount(() => {
           </div>
         </header>
         <section class="settings-section">
-          <button class="btn" @click="openDevtools">{{ t("打开开发者工具") }}</button>
+          <div class="field-row">
+            <button class="btn" @click="openDevtools">{{ t("打开开发者工具") }}</button>
+            <button class="btn" @click="reloadWindow">{{ t("刷新当前窗口") }}</button>
+          </div>
         </section>
       </template>
     </main>

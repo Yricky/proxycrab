@@ -3,12 +3,16 @@ import { renderToString } from "vue/server-renderer";
 import { beforeEach, expect, test, vi } from "vitest";
 import type { Column } from "../api/generated/Column";
 import type { LogTableActions } from "./log-table-actions";
+import type { MenuItem } from "../stores/dialog";
+import type { SessionFilter } from "../api/generated/SessionFilter";
+import { dslString } from "../utils/filter-dsl";
 
 const { backend, reportError, openContextMenu, openCellPopup, appStore } = vi.hoisted(() => ({
   backend: {
     getSessionView: vi.fn(),
     replaceSessionView: vi.fn() as ReturnType<typeof vi.fn> | undefined,
     listColumnScripts: vi.fn(),
+    validateFilterDsl: vi.fn() as ReturnType<typeof vi.fn> | undefined,
     subscribeChanges: vi.fn(),
   },
   reportError: vi.fn(),
@@ -46,9 +50,12 @@ beforeEach(() => {
     return { columns: saved };
   });
   backend.listColumnScripts.mockResolvedValue([]);
+  backend.validateFilterDsl = vi.fn();
   logs = reactive({
     sessionId: 7,
     columns: [...saved],
+    appliedFilter: { option: null, input: "" },
+    rowsById: new Map([[3, { id: 3, created_at: 1796128571123, updated_at: 1796128571987 }]]),
     applyFilter: vi.fn(async () => true),
     syncSessionView: vi.fn(async () => {
       logs.columns = saved;
@@ -125,73 +132,7 @@ test("without a Session write API column mutation actions are unavailable", asyn
   expect(backend.getSessionView).not.toHaveBeenCalled();
 });
 
-test.each(["method", "uri", "code", "source", "stage", "script"] as const)(
-  "cellMenu applies the %s column and verbatim cell text with regex disabled",
-  async (kind) => {
-    const column =
-      kind === "script"
-        ? { kind, script_name: "business/status", width: 120 }
-        : { kind, width: 120 };
-    logs.columns = [column];
-    await mount();
-    const value = "a.*[x]\n尾部 ";
-    actions.cellMenu!({
-      event: {} as MouseEvent,
-      rowId: 3,
-      cellIndex: 0,
-      value,
-      anchor: { x: 10, y: 20 },
-    });
-    const items = openContextMenu.mock.calls[0]![1] as Array<{ label: string; action: () => void }>;
-    const item = items.find((item) => item.label === "作为过滤条件");
-    expect(item).toBeDefined();
-    expect(logs.applyFilter).not.toHaveBeenCalled();
-    item!.action();
-    expect(logs.applyFilter).toHaveBeenCalledExactlyOnceWith({
-      option: {
-        kind: "column",
-        column: kind === "script" ? { kind, script_name: "business/status" } : { kind },
-        regex: false,
-      },
-      input: value,
-    });
-  },
-);
-
-test("cellMenu keeps filtering available on a readonly share", async () => {
-  backend.replaceSessionView = undefined;
-  await mount();
-  actions.cellMenu!({
-    event: {} as MouseEvent,
-    rowId: 3,
-    cellIndex: 1,
-    value: "/a",
-    anchor: { x: 10, y: 20 },
-  });
-  const items = openContextMenu.mock.calls[0]![1] as Array<{ label: string; action: () => void }>;
-  const item = items.find((item) => item.label === "作为过滤条件");
-  expect(item).toBeDefined();
-  item!.action();
-  expect(logs.applyFilter).toHaveBeenCalledExactlyOnceWith({
-    option: { kind: "column", column: { kind: "uri" }, regex: false },
-    input: "/a",
-  });
-});
-
-test.each([
-  { label: "ID", cellIndex: -1, value: "3" },
-  { label: "outside columns", cellIndex: null, value: null },
-  { label: "missing column", cellIndex: 99, value: "text" },
-  { label: "created_at", cellIndex: 0, value: "date" },
-  { label: "updated_at", cellIndex: 1, value: "date" },
-  { label: "no cell value", cellIndex: 2, value: null },
-])("cellMenu hides filtering for $label", async ({ cellIndex, value }) => {
-  logs.columns = [
-    { kind: "created_at", width: 200 },
-    { kind: "updated_at", width: 200 },
-    { kind: "uri", width: 140 },
-  ];
-  await mount();
+function filterMenu(cellIndex: number | null, value: string | null): MenuItem | undefined {
   actions.cellMenu!({
     event: {} as MouseEvent,
     rowId: 3,
@@ -199,9 +140,184 @@ test.each([
     value,
     anchor: { x: 10, y: 20 },
   });
-  const items = openContextMenu.mock.calls[0]![1] as Array<{ label: string }>;
-  expect(items.map((item) => item.label)).not.toContain("作为过滤条件");
+  const items = openContextMenu.mock.lastCall![1] as MenuItem[];
+  return items.find((item) => item.label === "作为过滤条件");
+}
+
+const textLabels = [
+  "精确匹配",
+  "精确排除",
+  "当前条件&精确匹配",
+  "当前条件&精确排除",
+  "当前条件 or 精确匹配",
+  "当前条件 or 精确排除",
+];
+const numericLabels = [
+  "≥此项",
+  "≤此项",
+  "当前条件&≥此项",
+  "当前条件&≤此项",
+  "当前条件 or ≥此项",
+  "当前条件 or ≤此项",
+];
+
+test.each(["method", "uri", "code", "source", "stage", "script"] as const)(
+  "cellMenu offers six exact predicates for %s, preserving literal contents",
+  async (kind) => {
+    logs.columns = [
+      kind === "script"
+        ? { kind, script_name: "business/status", width: 120 }
+        : { kind, width: 120 },
+    ];
+    logs.appliedFilter = { option: { kind: "dsl" }, input: "@uri('old') | @method('POST')" };
+    await mount();
+    const value = "a.*[x]'\"\\\n尾部 ";
+    const item = filterMenu(0, value)!;
+    expect(item.children?.map((child) => child.label)).toEqual(textLabels);
+    expect(item.action).toBeUndefined();
+    expect(logs.applyFilter).not.toHaveBeenCalled();
+    const id = kind === "script" ? "business/status" : `@${kind}`;
+    const exact = `${id}(ext${dslString(value)})`;
+    const conditions = [
+      exact,
+      `!${exact}`,
+      `(${logs.appliedFilter.input}) & ${exact}`,
+      `(${logs.appliedFilter.input}) & !${exact}`,
+      `(${logs.appliedFilter.input}) | ${exact}`,
+      `(${logs.appliedFilter.input}) | !${exact}`,
+    ];
+    item.children!.forEach((child, index) => {
+      child.action!();
+      expect(logs.applyFilter).toHaveBeenLastCalledWith({
+        option: { kind: "dsl" },
+        input: conditions[index],
+      });
+    });
+  },
+);
+
+test.each(["id", "created_at", "updated_at"] as const)(
+  "cellMenu generates inclusive raw numeric bounds for %s",
+  async (kind) => {
+    logs.columns = [{ kind: kind === "id" ? "uri" : kind, width: 200 }];
+    logs.appliedFilter = { option: { kind: "dsl" }, input: "@method(ext'POST')" };
+    await mount();
+    const item = filterMenu(
+      kind === "id" ? -1 : 0,
+      kind === "id" ? "3" : "2026-12-01 20:36:11 GMT+08:00",
+    )!;
+    expect(item.children?.map((child) => child.label)).toEqual(numericLabels);
+    const value = kind === "id" ? 3 : logs.rowsById.get(3)[kind];
+    const higher = `@${kind} >= ${value}`;
+    const lower = `@${kind} <= ${value}`;
+    const conditions = [
+      higher,
+      lower,
+      `(${logs.appliedFilter.input}) & ${higher}`,
+      `(${logs.appliedFilter.input}) & ${lower}`,
+      `(${logs.appliedFilter.input}) | ${higher}`,
+      `(${logs.appliedFilter.input}) | ${lower}`,
+    ];
+    item.children!.forEach((child, index) => {
+      child.action!();
+      expect(logs.applyFilter).toHaveBeenLastCalledWith({
+        option: { kind: "dsl" },
+        input: conditions[index],
+      });
+    });
+  },
+);
+
+test.each([
+  { filter: { option: null, input: "unused" }, expression: "" },
+  { filter: { option: { kind: "dsl" }, input: "  \n " }, expression: "" },
+  {
+    filter: { option: { kind: "column", column: { kind: "uri" }, regex: false }, input: "" },
+    expression: "",
+  },
+  {
+    filter: { option: { kind: "column", column: { kind: "uri" }, regex: false }, input: "old" },
+    expression: "@uri('old')",
+  },
+  {
+    filter: { option: { kind: "column", column: { kind: "uri" }, regex: true }, input: "^old" },
+    expression: "@uri(reg'^old')",
+  },
+  {
+    filter: { option: { kind: "script", script_name: "business/filter" }, input: "" },
+    expression: "#business/filter('')",
+  },
+] as Array<{ filter: SessionFilter; expression: string }>)(
+  "combination converts the applied filter: $filter",
+  async ({ filter, expression }) => {
+    logs.appliedFilter = filter;
+    await mount();
+    const children = filterMenu(1, "/a")!.children!;
+    const atom = "@uri(ext'/a')";
+    for (const [index, op, exclude] of [
+      [2, "&", false],
+      [3, "&", true],
+      [4, "|", false],
+      [5, "|", true],
+    ] as const) {
+      children[index]!.action!();
+      const condition = `${exclude ? "!" : ""}${atom}`;
+      expect(logs.applyFilter).toHaveBeenLastCalledWith({
+        option: { kind: "dsl" },
+        input: expression ? `(${expression}) ${op} ${condition}` : condition,
+      });
+    }
+  },
+);
+
+test("cellMenu keeps local DSL filtering on readonly shares", async () => {
+  backend.replaceSessionView = undefined;
+  await mount();
+  filterMenu(1, "/a")!.children![0]!.action!();
+  expect(logs.applyFilter).toHaveBeenCalledExactlyOnceWith({
+    option: { kind: "dsl" },
+    input: "@uri(ext'/a')",
+  });
+});
+
+test("missing DSL API hides filtering and switching Sessions invalidates an open filter menu", async () => {
+  backend.validateFilterDsl = undefined;
+  await mount();
+  expect(filterMenu(1, "/a")).toBeUndefined();
+  backend.validateFilterDsl = vi.fn();
+  const item = filterMenu(1, "/a")!;
+  logs.sessionId = 8;
+  item.children![0]!.action!();
   expect(logs.applyFilter).not.toHaveBeenCalled();
+});
+
+test.each([
+  { label: "outside columns", cellIndex: null, value: null },
+  { label: "missing column", cellIndex: 99, value: "text" },
+  { label: "no cell value", cellIndex: 2, value: null },
+])("cellMenu hides filtering for $label", async ({ cellIndex, value }) => {
+  await mount();
+  expect(filterMenu(cellIndex, value)).toBeUndefined();
+  expect(logs.applyFilter).not.toHaveBeenCalled();
+});
+
+test("time filtering requires cached raw metadata; zero timestamps and empty strings are valid", async () => {
+  logs.columns = [{ kind: "created_at", width: 200 }];
+  logs.rowsById.clear();
+  await mount();
+  expect(filterMenu(0, "date")).toBeUndefined();
+  logs.rowsById.set(3, { id: 3, created_at: 0 });
+  filterMenu(0, "date")!.children![0]!.action!();
+  expect(logs.applyFilter).toHaveBeenLastCalledWith({
+    option: { kind: "dsl" },
+    input: "@created_at >= 0",
+  });
+  logs.columns = [{ kind: "uri", width: 140 }];
+  filterMenu(0, "")!.children![0]!.action!();
+  expect(logs.applyFilter).toHaveBeenLastCalledWith({
+    option: { kind: "dsl" },
+    input: "@uri(ext'')",
+  });
 });
 
 test.each([null, "", "GET <tag>\nlong content"])(
