@@ -1190,6 +1190,13 @@ raw downloads. Column output is not post-processed; column scripts receive sanit
 Every read resolves a script version. Missing/failed bound scripts return HTTP 500
 `redaction_failed` with a fixed message; script-controlled errors are not included. Body execution
 is lazy and failures are propagated even if a downstream column/filter catches the body error.
+HTTP read-time redaction skips request and response bodies while capture outcome is `in_progress`,
+including snapshot and breakpoint reads. Both Lua body states remain `unloaded` and body objects
+are nil; URI/header redaction still executes. Details return `BodyPayload::Empty`, and standalone
+Body reads use the existing body-unavailable error. Reads after completion resume normal decoding
+and redaction, including failures for corrupt final bodies or broken scripts. Unbound reads and
+complete WebSocket message redaction are unchanged. No Lua outcome field or per-side completion
+state is added.
 Bound view requests re-render requested rows even when `updated_at` is unchanged. Session-view
 responses include `redaction_revision` when bound; share clients invalidate membership, rows and
 open detail/body views when it changes. Frontend HAR reads resolve policies independently per

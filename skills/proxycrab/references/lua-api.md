@@ -749,6 +749,14 @@ availability. Unloaded fields are nil. URI built-in filtering and URI-only summa
 empty filters do not execute redaction. Custom-column filters and filter scripts operate on the
 redacted input, with bodies loaded only when accessed.
 
+HTTP redaction flows whose capture outcome is `in_progress` never load either body: both body
+states remain `unloaded` and `req.body` / `resp.body` are nil. URI and header redaction still runs.
+Redacted details return empty bodies, and standalone Body reads report body unavailable using
+the existing endpoint error. This also applies to snapshot/breakpoint reads for in-progress captures.
+A later read after completion resumes normal body loading/redaction; completed or failed captures
+retain ordinary decoding and policy failures. This guard does not expose `outcome` to Lua or add
+per-side completeness tracking, and does not change complete WebSocket message redaction.
+
 Within a redactor, getters always return the original value for this record/snapshot, including
 reads after writes and reads of already-redacted parts. Only parts `loaded` at invocation start
 accept writes. Header `get/get_all/all/set/append/remove`, request `uri` assignment, and Body

@@ -348,7 +348,10 @@ impl RedactedCapture {
             bail!("redaction failed");
         }
         let result = (|| {
-            if flow.uri_only || flow.states[index * 2] == PartState::Unloaded {
+            if flow.original.outcome == CaptureOutcome::InProgress
+                || flow.uri_only
+                || flow.states[index * 2] == PartState::Unloaded
+            {
                 return Ok(None);
             }
             if flow.states[index * 2 + 1] != PartState::Redacted {
@@ -1017,6 +1020,47 @@ mod tests {
         assert!(view.body_source(BodySide::Request).unwrap().is_none());
         view.body_source(BodySide::Response).unwrap();
     }
+    #[test]
+    fn redaction_in_progress_keeps_bodies_unloaded_without_resolving_sources() {
+        let mut original = summary();
+        original.outcome = CaptureOutcome::InProgress;
+        original.response = Some(ResponseData {
+            status: 200,
+            version: "HTTP/1.1".into(),
+            headers: HeaderValues::from([("set-cookie".into(), vec!["secret".into()])]),
+        });
+        let script = r#"
+            assert(context.req.body == 'unloaded' and req.body == nil)
+            assert(context.resp.body == 'unloaded' and resp.body == nil)
+            assert(context.req.header == 'loaded' and context.resp.header == 'loaded')
+            req.uri = 'https://example.com/safe'
+            req.headers:remove('authorization')
+            resp.headers:remove('set-cookie')
+        "#;
+        for snapshot in [false, true] {
+            let evaluator = RedactionEvaluator::new(script, "test").unwrap();
+            let resolver =
+                |_| -> Result<Option<BodySource>> { panic!("in-progress body must not be read") };
+            let view = if snapshot {
+                RedactedCapture::snapshot(evaluator, "/test", original.clone(), true, resolver)
+            } else {
+                RedactedCapture::new(evaluator, "/test", original.clone(), resolver)
+            }
+            .unwrap();
+            for side in [BodySide::Request, BodySide::Response] {
+                assert!(view.body_source(side).unwrap().is_none());
+                assert!(view.body_access().text_bytes(side).unwrap().is_none());
+                assert!(view.body_access().bytes_source(side).unwrap().is_none());
+            }
+            view.ensure_success().unwrap();
+            let output = view.summary();
+            assert_eq!(output.outcome, CaptureOutcome::InProgress);
+            assert_eq!(output.request.uri, "https://example.com/safe");
+            assert!(!output.request.headers.contains_key("authorization"));
+            assert!(!output.response.unwrap().headers.contains_key("set-cookie"));
+        }
+    }
+
     #[test]
     fn redaction_invalid_compression_is_fatal_even_when_lua_catches_getter_error() {
         let evaluator = RedactionEvaluator::new(

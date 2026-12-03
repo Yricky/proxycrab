@@ -463,6 +463,10 @@ proxy connections, tunnels, upgrades, and upstream pools; identical updates do n
 Management reads may be transformed by the selected identity's bound Lua redaction script. An
 unbound identity normally returns original data; a failed/missing bound script refuses the read. Do not retry
 with another credential or remove a binding to bypass that failure. Ordinary captures are unchanged.
+For HTTP captures still `in_progress`, read-time redaction keeps both bodies unloaded/nil (details
+show empty bodies; standalone Body reads report unavailable), while URI/header redaction still runs.
+Read again after completion for body content; this guard does not suppress final decoding or script
+errors and does not affect complete WebSocket messages.
 
 Use `scripts/redaction-upsert.mjs --name NAME --file SCRIPT.lua` to create/update an authorized
 redaction script. Use `scripts/share-redaction-set.mjs --session ID --kind page --name NAME`

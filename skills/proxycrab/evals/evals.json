@@ -518,6 +518,12 @@
       "prompt": "Explain ProxyCrab's cell Use as filter submenu: exact match/exclusion, combining with an existing URI or Lua filter using AND/OR, and the ID/time variants. What if Code or a custom column displays a number, the current DSL is blank, or the filter editor has an unsaved draft?",
       "expected_output": "Explains six actions that immediately apply DSL: exact text match/exclusion and their AND/OR combinations with the applied filter. Text produces column(ext'value') or !column(ext'value'), including numeric-looking Code/custom values. Only ID/created_at/updated_at use >=/<= and corresponding ≥/≤ labels; times use raw row milliseconds rather than displayed date text. Old column/Lua conditions convert losslessly to DSL and are parenthesized before combination; absent/blank current conditions collapse to the selected predicate, and unsaved drafts are not included. Shared visitors filter locally; lack of DSL validation capability hides the entry and unloaded time metadata cannot produce a bound. Does not claim this adds new backend APIs or that <= is a logical complement of >=.",
       "files": []
+    },
+    {
+      "id": 90,
+      "prompt": "A ProxyCrab capture is in_progress and has a partial gzip body. How does a bound redaction script see its request/response bodies, what do detail and Body endpoints return, and what happens after completion or if the final gzip is corrupt? Does this also block WebSocket messages?",
+      "expected_output": "Explains that HTTP read-time redaction skips both body resolvers for in_progress captures, keeping context.req.body/context.resp.body unloaded and req.body/resp.body nil, while URI and header redaction still executes. Details return empty bodies and standalone Body reads retain the endpoint body-unavailable error. The same guard applies to in-progress snapshot/breakpoint reads. New reads after completion resume normal loading and redaction; corrupt final bodies and script errors still fail closed. The guard adds neither Lua outcome fields nor per-side completeness guarantees, changes no unbound reads, and does not block complete WebSocket message redaction. Does not recommend changing credentials, clearing a binding, returning raw data, or swallowing redaction_failed.",
+      "files": []
     }
   ]
 }

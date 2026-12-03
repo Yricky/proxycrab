@@ -478,6 +478,129 @@ async fn inline_view_columns_use_redaction_and_shared_session_scope() {
 }
 
 #[tokio::test]
+async fn in_progress_redacted_detail_omits_partial_bodies_and_reloads_after_completion() {
+    let script = format!(
+        "{MASK}\nif context.req.body == 'loaded' then req.body:as_string() end\n\
+         if resp and context.resp.body == 'loaded' then resp.body:as_string() end"
+    );
+    let f = Fixture::new(&script).await;
+    let original = f.store.get_many(&[f.id]).unwrap().pop().unwrap();
+    let mut request = original.request;
+    let mut response = original.response.unwrap();
+    request
+        .headers
+        .insert("content-encoding".into(), vec!["gzip".into()]);
+    response
+        .headers
+        .insert("content-encoding".into(), vec!["gzip".into()]);
+    let id = f.store.begin("client", &request, "request").unwrap();
+    f.store
+        .update_response(id, &response, &BodySourceType::Original)
+        .unwrap();
+    for side in [BodySide::Request, BodySide::Response] {
+        f.store.save_body(id, side, b"partial gzip").unwrap();
+    }
+    let reader = f.manager.reader(Some("mask"), "/api/logs/{id}").unwrap();
+    let detail = reader.log(Some(f.sid), id).await.unwrap();
+    assert_eq!(detail.outcome, CaptureOutcome::InProgress);
+    assert_eq!(detail.request.body, BodyPayload::Empty);
+    assert_eq!(detail.response.unwrap().body, BodyPayload::Empty);
+    assert!(detail.request.uri.contains("safe"));
+    assert!(
+        detail
+            .request
+            .headers
+            .iter()
+            .any(|header| header.name == "authorization" && header.value == "hidden")
+    );
+    for side in [BodySide::Request, BodySide::Response] {
+        assert_eq!(
+            reader
+                .log_body_source(Some(f.sid), id, side)
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::BodyNotFound
+        );
+    }
+
+    let manager: Arc<dyn ProxyCrabManager> = f.manager.clone();
+    let shares = SessionShareService::new();
+    let share = shares
+        .enable_with_script(&manager, f.sid, Some("mask".into()))
+        .await
+        .unwrap();
+    let app = proxy_crab_mgr::session_share::router(manager, shares);
+    let response_http = app
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/share-api/logs/{id}?token={}",
+                    share.token.unwrap()
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response_http.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_slice(
+        &to_bytes(response_http.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body["data"]["outcome"], "in_progress");
+    assert_eq!(body["data"]["request"]["body"]["type"], "empty");
+    assert_eq!(body["data"]["response"]["body"]["type"], "empty");
+
+    // Completion restores ordinary strict decoding; corrupt final data still fails closed.
+    f.store
+        .complete(id, &response, &BodySourceType::Original)
+        .unwrap();
+    assert_eq!(
+        reader.log(Some(f.sid), id).await.unwrap_err().code,
+        ErrorCode::RedactionFailed
+    );
+    f.store
+        .fail(
+            id,
+            &CaptureError {
+                stage: ErrorStage::ResponseBody,
+                kind: "truncated".into(),
+                message: "body interrupted".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        reader.log(Some(f.sid), id).await.unwrap_err().code,
+        ErrorCode::RedactionFailed
+    );
+    request.headers.remove("content-encoding");
+    response.headers.remove("content-encoding");
+    f.store
+        .save_body(id, BodySide::Request, b"full request")
+        .unwrap();
+    f.store
+        .save_body(id, BodySide::Response, b"full response")
+        .unwrap();
+    f.store
+        .update_request(id, &request, &BodySourceType::Original)
+        .unwrap();
+    f.store
+        .complete(id, &response, &BodySourceType::Original)
+        .unwrap();
+    let detail = reader.log(Some(f.sid), id).await.unwrap();
+    assert_eq!(detail.outcome, CaptureOutcome::Success);
+    assert!(
+        matches!(detail.request.body, BodyPayload::Text { content, .. } if content == "masked request")
+    );
+    assert!(
+        matches!(detail.response.unwrap().body, BodyPayload::Text { content, .. } if content == "masked response")
+    );
+}
+
+#[tokio::test]
 async fn redaction_covers_detail_body_columns_and_filters_without_changing_originals() {
     let f = Fixture::new(MASK).await;
     let reader = f.manager.reader(Some("mask"), "/api/logs/{id}").unwrap();
