@@ -203,61 +203,6 @@ numbers outside the finite `f64` range. JSON output is compact rather than prett
 Interceptor bodies and persisted capture bodies also use the same JSON representation through
 `body:as_json()` as documented below.
 
-## Protobuf without a schema
-
-Every sandbox provides the read-only global `protobuf` module. It decodes raw protobuf message
-bytes without a `.proto` file; field names and semantic types are not inferred.
-
-| API | Result |
-| --- | --- |
-| `protobuf.decode(data)` | Ordered, mutable array of `{field, wire, value}` tables; accepts a binary string or bytes view |
-| `protobuf.get(message, number, index?)` | Field table for the 1-based occurrence (default 1), or `nil` when absent |
-| `protobuf.as(field, type)` | Explicit interpretation: `uint64`, `string`, `bytes`, or `message` |
-
-`decode` preserves duplicate fields and their original order. It parses one complete message;
-empty input returns an empty table. Values depend only on the wire type:
-
-| Wire | Lua value |
-| --- | --- |
-| 0: varint | Unsigned 64-bit decimal string, without loss of precision |
-| 1: fixed64 | Unsigned 64-bit decimal string, little-endian interpretation |
-| 2: length-delimited | Independent bytes view containing the payload, without tag or length |
-| 3: group | Ordered array of child field tables |
-| 5: fixed32 | Nonnegative Lua integer, little-endian interpretation |
-
-Wire 4 closes its matching group and is not returned as a separate field. Wire 2 is always bytes,
-even if its payload is valid UTF-8 or another valid message. No string/message/packed guessing or
-implicit recursion is performed.
-
-`as(field, "uint64")` requires wire 0 and returns a decimal string. `string`, `bytes`, and
-`message` require wire 2: `string` strictly validates UTF-8 (including valid control characters),
-`bytes` returns a separate editable snapshot, and `message` explicitly decodes the complete payload.
-Other scalar interpretations, packed arrays, encoding and field-name schemas are unavailable.
-`get` requires integer field numbers in 1..536870911 and positive integer occurrence indices;
-it does not merge repeats or apply last-value semantics.
-
-```lua
-local message = protobuf.decode(entry.resp.body:as_bytes())
-local user_field = protobuf.get(message, 3)
-if user_field == nil then return nil end
-local user = protobuf.as(user_field, "message")
-local name_field = protobuf.get(user, 1)
-return name_field and protobuf.as(name_field, "string") or nil
-```
-
-Inputs are limited to 16 MiB, including file-backed views. Each decode allows at most 10,000 field
-entries across the message and all groups, and at most 64 nested groups. Native parsing and `get`
-searches count toward the sandbox execution budget (one unit per visited wire tag/field); UTF-8
-conversion charges one unit per started KiB. Lua tables and bytes metadata share the 16 MiB memory
-budget, so these are upper bounds rather than guaranteed allocatable sizes. File payloads are
-read through bounded windows and retained as ranges instead of being fully materialized.
-
-Errors raise a Lua runtime error; no partial result is returned. Malformed wire-data errors include
-a 1-based byte offset relative to the message being decoded. Use `pcall` for expected failures.
-Edits to the input or a returned bytes snapshot do not change other snapshots or submit a body
-replacement. There is no `body:as_protobuf()` or protobuf encoder. HTTP `as_bytes()` handles its
-normal content decoding; gRPC framing/compression must be handled separately before `decode`.
-
 ## Routing scripts
 
 A routing script runs once per direct HTTP request and once at CONNECT for an HTTPS tunnel.

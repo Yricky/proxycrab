@@ -29,6 +29,8 @@ use crate::{
 
 mod bytes;
 mod codec;
+// Protobuf is unfinished and will be exposed in a later release.
+#[allow(dead_code)]
 mod protobuf;
 pub mod redaction;
 pub(crate) mod websocket;
@@ -484,7 +486,6 @@ fn safe_lua() -> Result<(Lua, codec::JsonWarningState)> {
     )?;
     bytes::install(&lua)?;
     let warnings = codec::install(&lua)?;
-    protobuf::install(&lua)?;
     Ok((lua, warnings))
 }
 
@@ -2939,20 +2940,19 @@ mod tests {
     }
 
     #[test]
-    fn protobuf_module_is_available_to_all_script_types_and_reusable() {
+    fn protobuf_module_is_not_exposed_to_scripts() {
         let entry = entry();
-        let expression =
-            "protobuf.as(protobuf.get(protobuf.decode(string.char(8,150,1)), 1), 'uint64')";
+        let expression = "type(protobuf)";
         let filter =
-            FilterEvaluator::new(&format!("return {expression} == '150'"), "protobuf").unwrap();
+            FilterEvaluator::new(&format!("return {expression} == 'nil'"), "protobuf").unwrap();
         let column = ColumnEvaluator::new(&format!("return {expression}"), "protobuf").unwrap();
         for _ in 0..2 {
             assert!(filter.evaluate("", &entry).unwrap());
-            assert_eq!(column.evaluate(&entry).unwrap(), "150");
+            assert_eq!(column.evaluate(&entry).unwrap(), "nil");
         }
         assert_eq!(
             evaluate_routing(
-                &format!("return {expression} == '150'"),
+                &format!("return {expression} == 'nil'"),
                 "http",
                 &entry.request,
                 "example.com",
@@ -2969,7 +2969,7 @@ mod tests {
             &entry.request,
         )
         .unwrap();
-        assert_eq!(effects.headers["x-protobuf"], ["150"]);
+        assert_eq!(effects.headers["x-protobuf"], ["nil"]);
         let response = ResponseData {
             status: 200,
             version: "HTTP/1.1".into(),
@@ -2980,9 +2980,9 @@ mod tests {
             &response,
         )
         .unwrap();
-        assert_eq!(effects.headers["x-protobuf"], ["150"]);
+        assert_eq!(effects.headers["x-protobuf"], ["nil"]);
         let redaction = super::redaction::RedactionEvaluator::new(
-            &format!("-- @proxycrab websocket-messages\nassert({expression} == '150')"),
+            &format!("-- @proxycrab websocket-messages\nassert({expression} == 'nil')"),
             "protobuf",
         )
         .unwrap();
@@ -3000,37 +3000,6 @@ mod tests {
                 Some(vec![8, 150, 1])
             );
         }
-    }
-
-    #[test]
-    fn protobuf_skill_fixture_reads_binary_capture_bodies() {
-        let source = include_str!("../../../skills/proxycrab/evals/fixtures/test-protobuf.lua");
-        let mut entry = entry();
-        entry.request.uri = "http://example.com/proxycrab-skill-eval/protobuf".into();
-        entry.outcome = CaptureOutcome::Success;
-        entry.response = Some(ResponseData {
-            status: 200,
-            version: "HTTP/1.1".into(),
-            headers: HeaderValues::new(),
-        });
-        let bodies = CaptureBodyAccess::new(|_| {
-            Ok(Some(BodySource {
-                data: BodySourceData::Bytes(b"\x1a\x07\x0a\x05Alice".to_vec()),
-                path: None,
-                stored_size: 9,
-                content_type: Some("application/x-protobuf".into()),
-                content_encodings: Vec::new(),
-            }))
-        });
-        let column = ColumnEvaluator::new(source, "protobuf-user").unwrap();
-        for _ in 0..2 {
-            assert_eq!(
-                column.evaluate_with_bodies(&entry, bodies.clone()).unwrap(),
-                "Alice"
-            );
-        }
-        entry.response = None;
-        assert_eq!(column.evaluate_with_bodies(&entry, bodies).unwrap(), "");
     }
 
     #[test]

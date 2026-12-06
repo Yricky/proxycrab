@@ -2,6 +2,8 @@
 
 > **For agentic workers:** Execute inline, task-by-task, with verification before completion.
 
+**Release status:** Deferred beyond 1.4 because development is unfinished. The implementation and decoder tests are retained, but the Lua module is not registered and its public/Skill documentation and evaluation fixture are withdrawn for 1.4. The completed tasks below record the original development work.
+
 **Goal:** Add read-only `protobuf.decode/get/as` without a schema or automatic type inference.
 
 **Architecture:** Parse wire fields directly into ordered Lua tables. Reuse immutable bytes snapshots and bounded windows; retain wire-2 payloads as byte views. Explicit conversion initially supports only `uint64`, `string`, `bytes`, and `message`.

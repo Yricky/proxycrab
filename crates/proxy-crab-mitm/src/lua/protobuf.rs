@@ -248,8 +248,14 @@ impl Cursor {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{bytes::Source, safe_lua};
+    use super::super::bytes::Source;
     use std::io::Write;
+
+    fn safe_lua() -> anyhow::Result<(mlua::Lua, super::super::codec::JsonWarningState)> {
+        let (lua, warnings) = super::super::safe_lua()?;
+        super::install(&lua)?;
+        Ok((lua, warnings))
+    }
 
     fn run(source: &str) {
         let (lua, _) = safe_lua().unwrap();
