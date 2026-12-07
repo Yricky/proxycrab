@@ -85,6 +85,16 @@ test("DSL uses input verbatim and rejects conflicting selectors or flags", () =>
   }
 });
 
+test("parseArgs supports explicitly enabled repeatable options and flags only", () => {
+  assert.deepEqual(parseArgs(["--column", "method", "--reverse", "--column", "script:business/id"], {
+    repeatable: ["column"], flags: ["reverse"],
+  }), { column: ["method", "script:business/id"], reverse: true });
+  assert.throws(() => parseArgs(["--column", "method", "--column", "uri"]), /duplicate option/);
+  assert.throws(() => parseArgs(["--count", "1", "--count", "2"], { repeatable: ["column"] }), /duplicate option/);
+  assert.throws(() => parseArgs(["--reverse"]), /missing value/);
+  assert.deepEqual(parseArgs(["--dsl", ""]), { dsl: "" });
+});
+
 test("column filters use the regex wire flag", () => {
   assert.deepEqual(
     buildRemoteFilter(parseArgs(["--uri", "^/api", "--regex"])),

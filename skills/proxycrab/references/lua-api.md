@@ -1,6 +1,8 @@
 # ProxyCrab Lua 5.4 API
 
-ProxyCrab syntax-checks every saved script and runs it in a fresh sandbox.
+This is the authoritative reference for Lua sandbox globals, objects, methods, and execution.
+ProxyCrab syntax-checks every saved script and runs it in a fresh sandbox. HTTP payloads and helper
+output are defined in [HTTP API](http-api.md), not by the Lua object model below.
 
 ## Sandbox and limits
 
@@ -344,11 +346,8 @@ return body ~= nil and body:find(input, 1, true) ~= nil
 The input is exact, including leading and trailing whitespace. Filter scripts execute even when
 the input is an empty string. During normal log filtering,
 runtime errors, instruction exhaustion, or non-boolean results count as non-matches without a system
-log entry. `POST /api/logs/ids` also accepts a query-only `script_content` option containing Lua
-source directly. This option reports compilation/runtime errors, instruction exhaustion, and
-non-boolean results as `bad_request` instead of suppressing them. All ordinary ID query parameters
-and the `{matched_ids, in_progress_ids}` result apply. The same option works on `/share-api/logs/ids`
-within the shared Session and redaction policy. It is not a Session filter type and cannot be saved.
+log entry. To run source without saving it, use the [inline Lua query](http-api.md#inline-lua-with-post-apilogsids);
+its HTTP contract defines parameters, errors, results, and share support.
 
 Batch filtering may reuse a script's Lua VM and compiled function, but every capture starts with a
 fresh sandbox environment, instruction budget, and JSON warning count. Global assignments and
@@ -360,14 +359,9 @@ I/O and may decompress up to 16 MiB for every evaluated capture.
 
 ## Custom-column scripts
 
-`POST /api/logs/views` can execute inline custom-column source via
-`{"kind":"script_content","name":"host","content":"return entry.req.uri.host","width":160}`
-in `view.columns`. The query-only `LogViewColumn` type is separate from saved Session columns.
-The required name identifies this column and its errors; duplicate names with different source
-execute independently. This does not save a script or change Session state. Inline scripts use
-the standard column sandbox and effective read redaction, including body access. Compilation or
-execution errors leave the cell empty and produce an indexed `column_script_error` exception.
-The same behavior is available on `/share-api/logs/views` within the share scope.
+The [batch view API](http-api.md#post-apilogsviews) can run unsaved custom-column Lua in the same
+sandbox and effective read-redaction policy. Its HTTP contract defines inline-column requests,
+result cells, errors, and share support.
 
 `entry` is the only ProxyCrab-specific global. Return `nil`, string, number, or boolean:
 
@@ -603,6 +597,8 @@ The desktop/API can extend the total wait (silently clipped to 1,800 seconds), r
 multiple temporary scripts against the same live phase state. Each temporary execution has the same
 phase capabilities except `breakpoint` itself is unavailable, and is persisted as an independent
 history record. Lua errors use normal interceptor semantics: mutations before the error remain.
+`breakpoint` exists only inside a running saved interceptor; ProxyCrab has no request-arrival pause
+independent of an interceptor chain.
 
 ## Interceptor body and Asset API
 
@@ -650,24 +646,16 @@ At the beginning of a routed request, ProxyCrab pins the selected Session and sn
 every enabled, present request and response interceptor. Response interceptors use the same
 snapshot even if the files or Session chain change while the request is in flight.
 
-Each executed script records:
-
-- phase and zero-based chain position;
-- historical name;
-- lowercase SHA-256 of exact source;
-- exact source content, readable through the interceptor content endpoint;
-- when the script changes Method, URI, Status, Headers, or Body, the complete request/response state
-  seen on entry, followed by ordered method/URI/status/header/body/tag mutations, readable through
-  the interceptor snapshot endpoint; Tag-only and unchanged executions do not record this state
-  snapshot;
-- an optional runtime error.
-- execution ID, saved/temporary origin, and completion state.
+Historical execution records preserve the source and modifications needed to verify what ran.
+For their fields, source retrieval, and entry-snapshot availability, use the
+[capture detail contract](http-api.md#get-apilogsidsession_id3).
 
 Disabled and missing scripts do not execute and are not recorded.
 
-Mutations performed before a runtime error remain applied. Traffic continues when possible, the
-error is stored on the capture, and an entry is written to the system log. Therefore inspect both
-`modifications` and `error`; an error does not imply “no effect.”
+Mutations performed before a runtime error remain applied. Traffic continues when possible: the
+remaining interceptors in the chain still execute, the
+error is stored on the capture, and an entry is written to the system log. Inspect the historical
+modifications and runtime failure together; an error does not imply “no effect.”
 
 ## Patterns
 
@@ -828,12 +816,9 @@ Calling `on_ws_message` twice in one request script raises a Lua error. If caugh
 first registration remains; otherwise request-script failure cancels its registration. Any other
 uncaught request-script error likewise cancels registration.
 
-Every final record preserves its root network-message reference and direct parent reference.
-Generated records also identify source script `execution_id`, callback `invocation_id`, and
-`send_index`. Dropped records identify the dropping invocation. Failed/unsent records retain a
-reason and body. Read the connection's source snapshots using its handshake log and registered
-execution IDs, rather than the current script library. Compression (`permessage-deflate`) is
-supported; callbacks see decoded, reassembled payloads.
+For final-message provenance, failures, and historical source lookup, use the
+[WebSocket message contract](http-api.md#websocket-message-capture), not the current script library.
+Compression (`permessage-deflate`) is supported; callbacks see decoded, reassembled payloads.
 
 ## WebSocket read-time redaction
 

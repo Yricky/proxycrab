@@ -143,7 +143,7 @@ Implement:
 node har-export.mjs [--session-id ID] [--log-ids 1,2,3] [--output FILE]
 ```
 
-The script posts `{format:"har", session_id?, log_ids?}`, writes the response bytes without parsing/reformatting them, uses the server filename when `--output` is absent, and prints a machine-readable summary. Keep `log-export.mjs` unchanged for backward-compatible raw single-log JSON export.
+The script posts `{format:"har", session_id?, log_ids?}`, writes the response bytes without parsing/reformatting them, uses the server filename when `--output` is absent, and prints a machine-readable summary. Single-log JSON evidence remains available through the capture-detail HTTP API.
 
 - [x] **Step 2: Document the API and sensitive-data warning**
 

@@ -1,0 +1,34 @@
+{
+  "ok": true,
+  "data": {
+    "id": 42,
+    "session_id": 3,
+    "outcome": "success",
+    "request": {
+      "method": "GET",
+      "uri": "https://example.test/check",
+      "headers": [
+        {
+          "name": "cookie",
+          "value": "session=demo; locale=zh-CN"
+        },
+        {
+          "name": "Cookie",
+          "value": "sl_session=demo-ticket"
+        }
+      ],
+      "body": {
+        "type": "empty"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": [],
+      "body": {
+        "type": "empty"
+      }
+    },
+    "request_interceptors": [],
+    "response_interceptors": []
+  }
+}

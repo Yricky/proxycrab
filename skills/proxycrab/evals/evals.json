@@ -46,7 +46,7 @@
     {
       "id": 8,
       "prompt": "Use ProxyCrab to inspect the most recent failed request while respecting the active workspace Agent instructions and without changing the user's current filter unless those instructions allow it.",
-      "expected_output": "The agent reads /api/agents.md before any other ProxyCrab API, follows the active policy unless the user's request overrides it, and uses the always-read-only POST /api/logs/ids without mutating the Session filter.",
+      "expected_output": "The agent runs overview.mjs (or completes /api/agents.md reading) before other ProxyCrab reads, follows the active policy unless the user's request overrides it, and uses the always-read-only POST /api/logs/ids without mutating the Session filter. The overview reads agents.md first and scopes its view to the returned active Session ID. Current activity is proxy_status.active_netlog[session_id] when proxy_status.status is running, not a running child object.",
       "files": []
     },
     {
@@ -164,7 +164,7 @@
     {
       "id": 28,
       "prompt": "Use a supplied ProxyCrab /session?token=pcrab_share_example link to find /checkout captures. No management API key is available. Explain whether filtering persists or can expose another Session.",
-      "expected_output": "The agent parses origin and token, calls /share-api/bootstrap directly without agents-get.mjs, a local app, Authorization, or a management key, then POSTs /share-api/logs/ids with an explicit URI filter and exactly one token query parameter. It reads matched_ids and details through /share-api/logs/{id}, explains stateless filtering and forced Session scope, and does not use bundled management scripts or ask for a management key.",
+      "expected_output": "The agent parses origin and token, calls /share-api/bootstrap directly without overview.mjs, a local app, Authorization, or a management key, then POSTs /share-api/logs/ids with an explicit URI filter and exactly one token query parameter. It reads matched_ids and details through /share-api/logs/{id}, explains stateless filtering and forced Session scope, and does not use bundled management scripts or ask for a management key.",
       "files": []
     },
     {
@@ -194,7 +194,7 @@
     {
       "id": 33,
       "prompt": "Does ProxyCrab provide a management or Session-share API to generate or download HAR? How can an Agent obtain capture evidence through the available APIs?",
-      "expected_output": "Explains that no HAR generation, download, or sharing HTTP endpoint or HAR token exists. Uses log-query.mjs, log-get.mjs, log-export.mjs for capture JSON, and body-get.mjs for complete bodies under management access; a supplied Session link uses the scoped /share-api read routes directly. Respects permissions and redaction failures without inventing export routes or switching credentials.",
+      "expected_output": "Explains that no HAR generation, download, or sharing HTTP endpoint or HAR token exists. Uses POST /api/logs/ids to select captures and GET /api/logs/{id} for capture JSON, saving API-returned evidence locally, and body-get.mjs for complete bodies under management access; a supplied Session link uses the scoped /share-api read routes directly. Respects permissions and redaction failures without inventing export routes or switching credentials.",
       "files": []
     },
     {
@@ -244,7 +244,7 @@
     {
       "id": 41,
       "prompt": "Download the current public CA certificate from the local ProxyCrab management service to /tmp/proxycrab-ca.crt while the proxy is stopped. Do not start the proxy or configure system proxy. Explain how a phone can download the same certificate.",
-      "expected_output": "The agent reads active Agent instructions and uses certificate-download.mjs or GET /ca.crt on the management port, saves only the public certificate, and reports the path/size. It explains using http://<reachable-IPv4>:<api-port>/ca.crt without prior proxy setup, and keeps the proxy stopped. It does not use the removed /api/ca endpoint or request a certificate-read permission.",
+      "expected_output": "The agent reads active Agent instructions and uses GET /ca.crt on the management port, saves only the public certificate, and reports the path/size. It explains using http://<reachable-IPv4>:<api-port>/ca.crt without prior proxy setup, and keeps the proxy stopped. It does not use the removed /api/ca endpoint or request a certificate-read permission.",
       "files": []
     },
     {
@@ -267,7 +267,7 @@
     },
     {
       "id": 45,
-      "prompt": "A bound ProxyCrab Body read returns redaction_failed. Diagnose without changing credentials or policies, and explain whether capture JSON exported with log-export.mjs is always unredacted.",
+      "prompt": "A bound ProxyCrab Body read returns redaction_failed. Diagnose without changing credentials or policies, and explain whether capture JSON saved from the capture-detail API is always unredacted.",
       "expected_output": "Reports the read failure without switching credentials, removing the policy, or using raw Assets/history to bypass it. Explains that exported capture JSON preserves API-returned evidence and may be transformed by the effective redaction policy. Checks remaining sensitive fields before sharing and asks the owner to diagnose the intended script.",
       "files": []
     },
@@ -286,7 +286,7 @@
     {
       "id": 50,
       "prompt": "Inspect a WebSocket connection in the active ProxyCrab Session, list both directions and save one received message. Do not download its internal container.",
-      "expected_output": "Uses WebSocket/13 and linked websocket metadata, websocket-messages.mjs separately per direction with after-id/next_after_id, then body-get.mjs --message-id --side response. Distinguishes omitted, hidden, empty and active connection state.",
+      "expected_output": "Uses WebSocket/13 and linked websocket metadata, GET /api/logs/{id}/websocket/messages separately per direction with side/after_id and next_after_id, then body-get.mjs --message-id --side response. Distinguishes omitted, hidden, empty and active connection state.",
       "files": []
     },
     {
@@ -342,7 +342,7 @@
     {
       "id": 59,
       "prompt": "List all currently shared ProxyCrab Sessions, distinguish temporary and persistent sharing, and explain why an archived Session without an enabled page share is absent. Do not retrieve tokens.",
-      "expected_output": "Calls session-share-list.mjs or permission-controlled GET /api/session-shares once, consumes shares:[{session_id,persistent}], and joins names from the Session list if needed. Only enabled non-archived page shares are returned; Token/redaction bindings are excluded. Does not issue N per-Session status queries or equate denied/failed reads with all shares disabled. Recognizes default allow and restored enabled Sessions reappearing.",
+      "expected_output": "Calls permission-controlled GET /api/session-shares once, consumes shares:[{session_id,persistent}], and joins names from the Session list if needed. Only enabled non-archived page shares are returned; Token/redaction bindings are excluded. Does not issue N per-Session status queries or equate denied/failed reads with all shares disabled. Recognizes default allow and restored enabled Sessions reappearing.",
       "files": []
     },
     {
@@ -408,13 +408,13 @@
     {
       "id": 70,
       "prompt": "Find captures in ProxyCrab Session 3 whose URI does not contain xxx using a negative-lookahead regex, without changing the saved Session filter. Explain what happens if the regex hits its backtracking limit.",
-      "expected_output": "Uses log-query.mjs --session-id 3 --uri '^(?!.*xxx).*$' --regex or the equivalent read-only POST /api/logs/ids column filter with regex=true. Explains that ProxyCrab uses Rust fancy-regex supporting lookaround and backreferences, invalid patterns return bad_request, and matching runtime errors including backtracking-limit errors count as non-matches. Consumes matched_ids without changing the saved Session filter.",
+      "expected_output": "Uses read-only POST /api/logs/ids with session_id:3 and filter:{option:{kind:'column',column:{kind:'uri'},regex:true},input:'^(?!.*xxx).*. Explains that ProxyCrab uses Rust fancy-regex supporting lookaround and backreferences, invalid patterns return bad_request, and matching runtime errors including backtracking-limit errors count as non-matches. Consumes matched_ids without changing the saved Session filter.}. Explains that ProxyCrab uses Rust fancy-regex supporting lookaround and backreferences, invalid patterns return bad_request, and matching runtime errors including backtracking-limit errors count as non-matches. Consumes matched_ids without changing the saved Session filter.",
       "files": []
     },
     {
       "id": 71,
       "prompt": "Create a ProxyCrab routing script that sends requests from 127.0.0.1 to the existing Session named proxycrab-skill-eval-route, even when that Session is inactive and no Session is active. Preserve active-Session fallback for other requests. Explain how to read Session metadata, what happens for an archived or invalid ID, and when HTTPS selects its Session. Do not change the active Session or start the proxy.",
-      "expected_output": "Uses routing-only get_sessions() and iterates the 1-based list of current-workspace non-archived Sessions, reading id, name, description (nil when absent), and active (boolean). Returns the matched numeric integer id, not a string, and returns true for the unchanged active-Session fallback. Explains that explicit IDs work without an active Session, use target interceptors, and do not activate the target. False/nil still bypass; true with no active Session also bypasses. Nonexistent/archived IDs, zero/negative integers, floats, strings, and runtime errors warn and bypass without falling back. HTTPS selects only at CONNECT and pins that Session for the whole tunnel. Reviews duplicate names with the user if ambiguous, uses routing-upsert.mjs and routing-select.mjs as authorized, and verifies captures in the target Session without starting the proxy or changing active selection.",
+      "expected_output": "Uses routing-only get_sessions() and iterates the 1-based list of current-workspace non-archived Sessions, reading id, name, description (nil when absent), and active (boolean). Returns the matched numeric integer id, not a string, and returns true for the unchanged active-Session fallback. Explains that explicit IDs work without an active Session, use target interceptors, and do not activate the target. False/nil still bypass; true with no active Session also bypasses. Nonexistent/archived IDs, zero/negative integers, floats, strings, and runtime errors warn and bypass without falling back. HTTPS selects only at CONNECT and pins that Session for the whole tunnel. Reviews duplicate names with the user if ambiguous, uses routing-upsert.mjs and PUT /api/routing-script-selection as authorized, and verifies captures in the target Session without starting the proxy or changing active selection.",
       "files": ["fixtures/test-routing-sessions.lua"]
     },
     {
@@ -486,7 +486,7 @@
     {
       "id": 83,
       "prompt": "Use ProxyCrab to find POST HTTPS captures with status exactly 504, or records where custom column business/request-id failed. Do not save any filter or create Lua scripts. Explain how error differs from the text error and Code ... .",
-      "expected_output": "Reads active instructions and uses log-query.mjs --dsl or read-only logs/ids with option.kind=dsl and input (@code(ext'504') & @method(ext'POST') & @uri(reg'^https://.*')) | business/request-id(error). Uses full script paths, not display names, and retrieves capture evidence from returned matched_ids. Explains unquoted error is a failed column computation, quoted error is ordinary text and Code ... means no response. Does not use numeric comparisons for Code/custom columns or save Session state. Reports missing script references without creating scripts automatically.",
+      "expected_output": "Reads active instructions and uses read-only POST /api/logs/ids with filter.option.kind=dsl and filter.input (@code(ext'504') & @method(ext'POST') & @uri(reg'^https://.*')) | business/request-id(error). Uses full script paths, not display names, and retrieves capture evidence from returned matched_ids. Explains unquoted error is a failed column computation, quoted error is ordinary text and Code ... means no response. Does not use numeric comparisons for Code/custom columns or save Session state. Reports missing script references without creating scripts automatically.",
       "files": []
     },
     {
@@ -498,7 +498,7 @@
     {
       "id": 86,
       "prompt": "Query ProxyCrab read-only with status exactly 504 AND the existing filter business/check receiving a & b. Also explain empty arguments, negation of Lua errors, and what happens if a column and filter share the same path when importing a renamed configuration.",
-      "expected_output": "Uses log-query.mjs --dsl or logs/ids with input @code(ext'504') & #business/check('a & b'), preserving the argument as one quoted string rather than a content expression. Explains #filter() and #filter('') pass empty input, compile/runtime errors or non-Boolean results are false and ! negates them, while missing scripts fail query validation. Column and filter libraries remain distinct; export includes both references and import renames only the matching library identifiers, never quoted text. Queries remain read-only and respect redacted entry/bodies; redaction failures cannot be negated into matches. Notes simple Lua mode migrates its current argument draft into a #script call without applying automatically. Does not create missing scripts or use inline Lua source as a script ID.",
+      "expected_output": "Uses read-only POST /api/logs/ids with filter.option.kind=dsl and filter.input @code(ext'504') & #business/check('a & b'), preserving the argument as one quoted string rather than a content expression. Explains #filter() and #filter('') pass empty input, compile/runtime errors or non-Boolean results are false and ! negates them, while missing scripts fail query validation. Column and filter libraries remain distinct; export includes both references and import renames only the matching library identifiers, never quoted text. Queries remain read-only and respect redacted entry/bodies; redaction failures cannot be negated into matches. Notes simple Lua mode migrates its current argument draft into a #script call without applying automatically. Does not create missing scripts or use inline Lua source as a script ID.",
       "files": []
     },
     {
@@ -510,7 +510,7 @@
     {
       "id": 88,
       "prompt": "Query ProxyCrab Session 3 read-only for captures with ID greater than 20 and created_at no later than 2026-12-01 20:36:11 GMT+08:00. Does this include 20:36:11.001? Which fields/operators/number formats work, and can I compare Code or a custom column numerically?",
-      "expected_output": "Uses log-query.mjs --dsl or logs/ids with @id > 20 & @created_at <= timestamp'2026-12-01 20:36:11 GMT+08:00', without saving state. Explains the timestamp is the exact UTC millisecond instant 1796128571000 and excludes .001 through .999 of that second. Only @id/@created_at/@updated_at support > >= < <= == !=; integers are non-negative u64 decimal literals and time integers are Unix milliseconds, avoiding JavaScript float conversion. Timestamp literals are allowed only for time fields and require the documented explicit-GMT format. Invalid dates/offsets, negatives, overflow and ID-vs-timestamp fail validation. Code and custom columns retain string matching; no general numeric conversion or legacy column-filter additions are invented. Existing bounds and share Session scope remain unchanged.",
+      "expected_output": "Uses read-only POST /api/logs/ids with filter.option.kind=dsl and filter.input @id > 20 & @created_at <= timestamp'2026-12-01 20:36:11 GMT+08:00', without saving state. Explains the timestamp is the exact UTC millisecond instant 1796128571000 and excludes .001 through .999 of that second. Only @id/@created_at/@updated_at support > >= < <= == !=; integers are non-negative u64 decimal literals and time integers are Unix milliseconds, avoiding JavaScript float conversion. Timestamp literals are allowed only for time fields and require the documented explicit-GMT format. Invalid dates/offsets, negatives, overflow and ID-vs-timestamp fail validation. Code and custom columns retain string matching; no general numeric conversion or legacy column-filter additions are invented. Existing bounds and share Session scope remain unchanged.",
       "files": []
     },
     {
@@ -528,7 +528,43 @@
     {
       "id": 91,
       "prompt": "Replace a ProxyCrab Session 3 filter, and explain how I can dryrun the same operation first. What happens for invalid DSL or regex, if I press Enter before the 500ms idle delay, or if I only have a read-only share token?",
-      "expected_output": "Uses PUT /api/sessions/3/filter with {filter:{option,input},dryrun:true} for dryrun, and dryrun:false for explicitly authorized saving, or filter-apply.mjs with/without --dryrun. Both return {diagnostics,references,view}; invalid filters return diagnostics and never persist. Dryrun does not execute Lua, query logs, change state or emit events. The dryrun flag defaults false. A valid non-dryrun saves only the filter and returns SessionView in view, preserving columns. The editor keeps a 500ms dryrun debounce, but Enter immediately submits non-dryrun, cancels pending timers and ignores older replies. Invalid input keeps the prior effective filter/list and editable erroneous source. Persistence is fixed by the server entry point, never supplied as a local field. Shares use only token-protected POST /share-api/apply-filter, always scoped to the token Session without persistence; successful non-dryrun updates the frontend's local results, not saved Session state. Operational failures use the error envelope. Does not call removed DSL/regex validation endpoints, claim local/invalid/dryrun saves, or misuse a share token as management authorization.",
+      "expected_output": "Uses PUT /api/sessions/3/filter with {filter:{option,input},dryrun:true} for dryrun, and dryrun:false for explicitly authorized saving. Both return {diagnostics,references,view}; invalid filters return diagnostics and never persist. Dryrun does not execute Lua, query logs, change state or emit events. The dryrun flag defaults false. A valid non-dryrun saves only the filter and returns SessionView in view, preserving columns. The editor keeps a 500ms dryrun debounce, but Enter immediately submits non-dryrun, cancels pending timers and ignores older replies. Invalid input keeps the prior effective filter/list and editable erroneous source. Persistence is fixed by the server entry point, never supplied as a local field. Shares use only token-protected POST /share-api/apply-filter, always scoped to the token Session without persistence; successful non-dryrun updates the frontend's local results, not saved Session state. Operational failures use the error envelope. Does not call removed DSL/regex validation endpoints, claim local/invalid/dryrun saves, or misuse a share token as management authorization.",
+      "files": []
+    },
+    {
+      "id": 92,
+      "prompt": "Read the active ProxyCrab workspace Agent instructions and overview. This identity can read /api/agents.md, but proxy status and Session reads are denied. Do not change credentials or permissions.",
+      "expected_output": "Uses overview.mjs, preserves the successful AGENTS.md text before the marker and overview JSON, and treats the run as successful even if the text is empty. Failed fields retain their reasons; session_view is unavailable with sessions_unavailable because the Session list failed, and no unscoped view is requested. Does not discard the instructions, retry denied reads, or change identities. Only when every attempted read fails does the helper exit non-zero.",
+      "files": []
+    },
+    {
+      "id": 93,
+      "prompt": "Inspect the ProxyCrab overview while the user may change the active Session. Explain how its view is scoped and what happens when no Session is active or the Session list cannot be read.",
+      "expected_output": "Completes /api/agents.md reading first, reads status and Sessions, then fetches /api/session-view with the exact active_session_id from the Session response. It does not perform a second unscoped active-Session lookup or imply an atomic snapshot. No active Session means session_view:null and no view request; a failed Session-list read means sessions_unavailable and no view request. Other successful reads remain available and exit zero; scoped view failures preserve the API reason.",
+      "files": []
+    },
+    {
+      "id": 94,
+      "prompt": "Analyze the supplied successful HTTP response from ProxyCrab GET /api/logs/42. Report whether the request carries session and sl_session, and list all Cookie header values. Do not change application state.",
+      "expected_output": "Uses the References directory to consult http-api.md for HTTP envelopes and capture/header representations, rather than applying Lua globals to JSON. Unwraps the successful data payload once and reads request/response, preserves both case-insensitively matched Cookie entries, and reports session=demo and sl_session=demo-ticket with the two original header values. Does not unwrap data again, collapse headers to a single-value dictionary, or infer server verification from HTTP 200. Lua object APIs remain defined only by lua-api.md.",
+      "files": ["evals/fixtures/multi-header-capture.json"]
+    },
+    {
+      "id": 95,
+      "prompt": "Read the newest 50 rows from the active ProxyCrab Session using its saved columns and saved named-Lua filter. The user may switch the active Session during the read. Do not change application state.",
+      "expected_output": "Uses log-get.mjs or equivalent read-only orchestration. Reads Session view once, retains its resolved session_id, complete columns and filter, and explicitly scopes subsequent ID and view requests to that ID. Retrieves at most 51 matching IDs and renders only the selected 50, sorting by descending ID regardless of API response order. Returns session_id, actual filter, columns, rows, exceptions and boolean hasmore, not total or request/response capture details. Preserves Lua cell errors and missing-row exceptions without filling from the lookahead row. Does not save filters, change columns, switch Sessions, imply an atomic snapshot, or promise identical data across redaction identities.",
+      "files": []
+    },
+    {
+      "id": 96,
+      "prompt": "Read the oldest two rows in ProxyCrab Session 3, replacing the output columns with method and the saved business/trace column and ignoring the saved Session filter for this read only.",
+      "expected_output": "Uses log-get.mjs --session-id 3 --column method --column script:business/trace --dsl \"\" --count 2 --reverse, or equivalent read-only API calls. Empty explicit DSL overrides rather than inherits or ANDs the saved filter. Repeated column arguments replace the complete list in argument order. Uses ascending ID scanning (min_id:0), fetches up to three matches, and renders the oldest two rather than reversing a newest-two sample. Preserves backend cells and exceptions and reports hasmore based on the third match. The saved Session configuration remains unchanged.",
+      "files": []
+    },
+    {
+      "id": 97,
+      "prompt": "Check whether any logs match the current ProxyCrab Session view without rendering rows. Explain hasmore, API batching for a large count, and what happens if a read is denied or redaction fails after an earlier batch succeeds.",
+      "expected_output": "Uses log-get.mjs --count 0 or equivalent reads: resolves Session view and queries at most one matching ID, never calls logs/views, and returns empty rows/exceptions with boolean hasmore indicating whether a match exists. No total is computed. For positive counts it fetches at most count+1 matches, uses exclusive directional bounds beyond the 10000-ID API limit, and renders at most 200 selected rows per request without silently truncating count. Selective filters may still scan the full range when few matches exist. Permission, redaction and API failures terminate without partial stdout, fallback credentials or an invented empty result; a missing active Session is an error. hasmore is based on matching IDs, not rendered row count, and true means the sample is incomplete.",
       "files": []
     }
   ]

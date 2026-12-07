@@ -1,28 +1,20 @@
 # Column filter DSL
 
-Use one DSL option for combined column conditions and named Lua filter calls. Standalone Lua
-filter options remain supported.
+This reference defines DSL grammar and editor behavior. Combine column conditions and named Lua
+filter calls in one expression:
 
-```json
-{
-  "session_id": 3,
-  "filter": {
-    "option": {"kind": "dsl"},
-    "input": "@code(ext'504') & @method(ext'POST') & @uri(reg'^https://.*')"
-  },
-  "limit": 100
-}
+```text
+@code(ext'504') & @method(ext'POST') & @uri(reg'^https://.*')
 ```
 
-Send this to `POST /api/logs/ids`, or `/share-api/logs/ids` with the supplied share token.
-Queries are read-only and never combine with or update the Session's saved filter. Save only when
-explicitly requested, using `PUT /api/sessions/{id}/filter` with `{filter: <object above>, dryrun:false}`.
-Use `filter-apply.mjs --session-id 3 --dsl EXPRESSION` for explicit application, adding `--dryrun`
-for validation only. Existing
-`column` and named `script` options remain supported. `script_content` remains query-only Lua.
+For HTTP request/result shapes and read-only versus saved-filter behavior, use
+[DSL queries](http-api.md#dsl-with-post-apilogsids) and
+[Session filter application](http-api.md#put-apisessions3filter). Save only with explicit user
+authorization; use the same HTTP entry point for validation without saving.
 
-The helper accepts `log-query.mjs --dsl EXPRESSION`; do not combine it with other selectors,
-`--input` or `--regex`. The expression itself supplies all column and matching choices.
+For table rows, use the [Session-view helper](http-api.md#session-view-table-helper) with `--dsl`;
+for IDs, call the [DSL query API](http-api.md#dsl-with-post-apilogsids) directly. Output column
+selection does not restrict which columns the expression can match.
 
 ## Grammar and precedence
 
@@ -98,25 +90,13 @@ requires the application capability and time operations require loaded raw metad
 
 ## Structured editor validation
 
-Use the same application API for validation and application: desktop `apply_filter` with
-`{sessionId, request}`, browser/management `PUT /api/sessions/{id}/filter`, or token-protected
-`POST /share-api/apply-filter`. The request is `{filter:{option,input}, dryrun}`; dryrun defaults to false. There are no standalone DSL or regex validation endpoints. Both modes return:
-
-```json
-{"diagnostics":[],"references":[{"kind":"filter","id":"business/check","start":1,"end":15}],"view":null}
-```
-
-`diagnostics` entries contain `message`, `start`, `end`; references contain `kind` (`column` or
-`filter`), `id`, `start`, `end`. Ranges are zero-based UTF-16 offsets with an exclusive end, not byte
-offsets. ID ranges exclude `#`. Valid input has no diagnostics; syntax/regex and missing-script
-errors have ranges for editor underlines. References parsed before a syntax failure are retained.
-Validation never executes Lua or scans logs. `dryrun:true` never persists or emits change events.
-Non-dryrun saves only after validation passes and returns the saved Session view in `view`.
-The sharing entry point never persists and returns `view:null`; the frontend updates its local
-filter/results only after successful validation/query. Persistence is chosen by the server entry
-point, not a request field. Sharing always uses the token's Session.
-Invalid DSL/regexes/missing scripts return diagnostics with `view:null`, keeping previous filters
-and results; operational errors use the normal error envelope. ID-query errors stay unchanged.
+Use the same application entry point for validation and application; its requests, diagnostics,
+reference ranges, persistence, and errors are defined by the
+[HTTP filter contract](http-api.md#put-apisessions3filter). Session pages use the corresponding
+[Backend methods](session-page-backend.d.ts). There are no standalone DSL or regex validation
+endpoints. Underline invalid syntax, regexes, and missing references using the returned ranges;
+retain the editable source and previous effective filter when application fails. Update local
+results only after successful validation/query.
 
 The frontend debounces dryrun by 500 ms and ignores stale replies. Enter cancels a pending timer
 and immediately submits non-dryrun, without waiting for an earlier dryrun or requiring a second Enter.

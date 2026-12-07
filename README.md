@@ -205,6 +205,8 @@ proxycrab-cli install-skill --parent ~/.agents/skills
 
 随后让支持该 Skill 的 Agent 读取 ProxyCrab 工作区，或提供 Session 分享链接进行排查。
 
+需要对齐用户日志表上下文时，可使用 [Session 视图读取脚本](skills/proxycrab/references/http-api.md#session-view-table-helper)；读取选项不会修改已保存的列或过滤器。
+
 详见 [ProxyCrab Skill](skills/proxycrab/SKILL.md)。
 
 ## 使用说明

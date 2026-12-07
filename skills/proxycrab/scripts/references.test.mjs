@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import { readFile, readdir } from "node:fs/promises";
+import test from "node:test";
+
+const root = new URL("../", import.meta.url);
+const referenceDir = new URL("references/", root);
+const skill = await readFile(new URL("SKILL.md", root), "utf8");
+const fixture = JSON.parse(await readFile(new URL("evals/fixtures/multi-header-capture.json", root), "utf8")).data;
+const references = await Promise.all((await readdir(referenceDir))
+  .filter((name) => name.endsWith(".md"))
+  .map(async (name) => ({ name, url: new URL(name, referenceDir), text: await readFile(new URL(name, referenceDir), "utf8") })));
+const prose = (text) => text.replace(/```[\s\S]*?```/g, "");
+const slug = (heading) => heading.toLowerCase().replace(/[^\p{L}\p{N}_ -]/gu, "").replace(/ /g, "-");
+
+test("Skill References links every reference document's second-level sections", () => {
+  const navigation = skill.slice(skill.indexOf("\n## References\n"));
+  for (const { name, text } of references) {
+    const headings = [...prose(text).matchAll(/^## (.+)$/gm)];
+    assert.ok(headings.length, `${name} needs navigable sections`);
+    for (const [, heading] of headings) {
+      assert.ok(navigation.includes(`(references/${name}#${slug(heading)})`), `${name}: ${heading}`);
+    }
+  }
+  assert.ok(navigation.includes("(references/session-page-backend.d.ts)"));
+});
+
+test("Skill and reference Markdown links resolve to existing files and headings", async () => {
+  for (const { url, text } of [{ url: new URL("SKILL.md", root), text: skill }, ...references]) {
+    for (const [, destination] of prose(text).matchAll(/\]\(([^)]+)\)/g)) {
+      if (/^[a-z]+:/i.test(destination)) continue;
+      const [file, anchor] = destination.split("#");
+      const target = file ? new URL(file, url) : url;
+      const content = await readFile(target, "utf8");
+      if (anchor) {
+        const headings = [...prose(content).matchAll(/^#{1,6} (.+)$/gm)].map(([, heading]) => slug(heading));
+        assert.ok(headings.includes(anchor), `${url.pathname}: ${destination}`);
+      }
+    }
+  }
+});
+
+test("HTTP capture example defines HTTP side names and repeated header entries", () => {
+  const http = references.find(({ name }) => name === "http-api.md").text;
+  const section = http.split("### `GET /api/logs/{id}?session_id=3`")[1];
+  const example = JSON.parse(section.match(/```json\n([\s\S]*?)\n```/)[1]);
+  for (const capture of [example, fixture]) {
+    assert.equal(capture.req, undefined);
+    assert.equal(capture.resp, undefined);
+    for (const side of [capture.request, capture.response]) {
+      assert.ok(Array.isArray(side.headers));
+      assert.ok(side.headers.every(({ name, value }) => typeof name === "string" && typeof value === "string"));
+    }
+    assert.equal(capture.request.headers.filter(({ name }) => name.toLowerCase() === "cookie").length, 2);
+  }
+});
+
+test("Skill routes HTTP capture fields to the reference instead of redefining them", () => {
+  assert.doesNotMatch(skill, /request_interceptors|response_interceptors|active_netlog/);
+  assert.ok(skill.includes("(references/http-api.md#capture-logs)"));
+  assert.ok(skill.includes("(references/lua-api.md#read-only-capture-model)"));
+});

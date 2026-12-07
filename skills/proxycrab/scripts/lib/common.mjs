@@ -16,7 +16,7 @@ export class ApiError extends Error {
   }
 }
 
-export function parseArgs(argv = process.argv.slice(2)) {
+export function parseArgs(argv = process.argv.slice(2), { repeatable = [], flags = [] } = {}) {
   const args = {};
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
@@ -25,7 +25,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
     }
     const key = token.slice(2);
     if (!key) throw new UsageError("empty option name");
-    if (["help", "regex", "include-in-progress", "dryrun"].includes(key)) {
+    if (["help", "regex", "include-in-progress", "dryrun", ...flags].includes(key)) {
       args[key] = true;
       continue;
     }
@@ -33,10 +33,12 @@ export function parseArgs(argv = process.argv.slice(2)) {
     if (value === undefined || value.startsWith("--")) {
       throw new UsageError(`missing value for --${key}`);
     }
-    if (Object.hasOwn(args, key)) {
-      throw new UsageError(`duplicate option: --${key}`);
+    if (repeatable.includes(key)) {
+      (args[key] ??= []).push(value);
+    } else {
+      if (Object.hasOwn(args, key)) throw new UsageError(`duplicate option: --${key}`);
+      args[key] = value;
     }
-    args[key] = value;
     index += 1;
   }
   return args;

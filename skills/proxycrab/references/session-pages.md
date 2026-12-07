@@ -1,5 +1,11 @@
 # Session pages
 
+This reference defines page packaging and runtime integration. [Backend](session-page-backend.d.ts)
+defines method signatures; [HTTP API](http-api.md#session-page-packages) defines management and
+sharing requests.
+
+## Page runtime
+
 Build a normal webpage. At runtime, use this native module import:
 
 ```html
@@ -22,6 +28,8 @@ Build a normal webpage. At runtime, use this native module import:
 
 `init.js` belongs to ProxyCrab: do not include it in the ZIP. Its export is ready after normal ES module initialization. No API URLs, token handling, npm SDK, global lookup, callback, or initialization function is needed. For an external module under `assets/`, import `../init.js`. Preserve that runtime import when using a bundler; the simplest package is plain HTML and native modules. Use relative asset URLs and hash routing. Content is rendered through DOM text APIs; treat captured traffic as untrusted data.
 
+## Package format
+
 The package root must also contain `manifest.json`:
 
 ```json
@@ -30,20 +38,20 @@ The package root must also contain `manifest.json`:
 
 ID: 1–100 lowercase ASCII letters, digits, `-`, or `_`. Name: nonblank, up to 256 UTF-8 bytes. Description is optional. ZIP the **contents**, not their parent directory. Limits: 128 MiB compressed and expanded, 4096 entries. Unsafe paths, symlinks, duplicates, unsupported versions, non-UTF-8 index HTML, and a packaged root `init.js` are rejected. Same-ID replacement must be explicitly accepted.
 
+## Backend integration
+
 The exported [Backend declaration](session-page-backend.d.ts) is generated from application types. It uses the application's method names and signatures. Shared read methods are present; other capabilities are optional and generally absent. Test method presence before displaying an optional feature. `listSessions()` contains only the selected Session. `getLogIds` / `getLogViews` are stateless; pass the selected Session ID for consistency. The server enforces scope regardless of supplied IDs. Script lists contain names/display labels with empty source. Reads apply the effective redaction policy.
 
 Common methods:
 
-- `getLogIds({session_id, filter?, limit?, max_id?})`: newest matching IDs. Use the smallest ID as exclusive `max_id` for the next page.
-- `getLog(sessionId, id)`: full request/response metadata.
-- `fetchBody({kind:"log",sessionId,id}, "request" | "response", maxSize?)`: `{bytes, decodedSize, contentType}`; default limit 16 MiB. Snapshot bodies use `kind:"interceptor"` and `executionId`.
-- `getLogViews({session_id,logs:[{id}],view?})`: up to 200 rows per request.
-- `getWebSocketMessages?.(...)`, `fetchWebSocketMessageBody?.(...)`: captured WebSocket data.
-- `getSessionView(sessionId)`, `getSessionInterceptors(sessionId)`: current read-only configuration.
-- `subscribeChanges(handler)`: resolves to an unsubscribe function. Each Backend instance shares one underlying connection across subscribers: the first subscriber opens it and the last unsubscribe closes it. Components and stores subscribe directly and release their own subscription on unmount/dispose; if setup resolves after disposal, unsubscribe immediately. Read initial state explicitly (Tauri does not emit an initial event). The event is `{resources:[{kind:"session_view"}],session_id?}`; match each resource by `kind`. Column changes carry `{kind:"column_scripts",names:["business/status"]}`. Invalidate cached cells only when they reference an affected name, and re-evaluate filters using it. `{kind:"all"}` invalidates the resources owned by that subscriber; refresh only APIs present on the injected Backend, including on shared pages. Browser backends receive these invalidations over SSE, including changes made through desktop commands. Each connection/reconnection or broadcast overflow sends `{kind:"all"}` for full resynchronization; no cursor is required. Share streams update download capability and redaction revisions without polling script metadata. This is **not** a captured-log stream. Poll log IDs/details separately when needed, avoid overlapping polls, and clear timers/unsubscribe when unmounting.
+- `getLogIds`, `getLogViews`, `getLog`: capture reads. Payloads and pagination follow the [capture contract](http-api.md#capture-logs).
+- `fetchBody`: uses the declaration's `BodyTarget`, `BodySide`, and `LoadedBody`; underlying selection and limits follow the [Body contract](http-api.md#get-apilogsidbodysession_id3siderequestmax_size16777216).
+- `getWebSocketMessages`, `fetchWebSocketMessageBody`: optional captured-message reads; see the [message contract](http-api.md#websocket-message-capture).
+- `getSessionView`, `getSessionInterceptors`: current read-only configuration.
+- `subscribeChanges`: each Backend instance shares one underlying connection across subscribers; the first subscriber opens it and the last unsubscribe closes it. Components and stores subscribe directly and release their subscription on disposal; if setup resolves after disposal, unsubscribe immediately. Read initial state explicitly (Tauri does not emit an initial event). Change payloads are typed by the Backend declaration and scoped as described in the [share contract](http-api.md#session-share-read-api). Named column changes invalidate only affected cells and filters; full refreshes reload only supported APIs. Reconnection or broadcast overflow requires full resynchronization. Share streams update capabilities and redaction state without polling script metadata. This is **not** a captured-log stream: poll captures separately when needed, avoid overlapping polls, and clear timers on disposal.
 - `saveFile({filename})`: append bytes to the returned writer, then `markAsFinish()`; use `markAsError()` on failure. Downloads remain browser managed.
 
-Management:
+## Management and sharing
 
 ```bash
 node <skill-dir>/scripts/session-page-import.mjs --file page.zip
@@ -51,8 +59,9 @@ node <skill-dir>/scripts/session-page-import.mjs --file page.zip
 node <skill-dir>/scripts/session-page-import.mjs --file page.zip --replace true
 ```
 
-Read `/api/agents.md` first, as for other management workflows. `GET /api/session-pages` lists manifests and sizes. `GET /api/session-pages/{id}` exports the original ZIP to the owner; `DELETE` deletes it. Upload is a raw `application/zip` body to `POST /api/session-pages?replace=false`. Import/delete default to approval. These packages are separate from Session configuration bundles.
-
-To include pages in a Session share, set `session_share_config.session_pages` to an array of IDs through `POST /api/session-shares`. Omission preserves the selection; `[]` removes it. Missing packages are cleaned automatically. Keep other settings, including persistence, as requested. Every selected page uses `/session-pages/<id>/?token=...` with the **same** Session token. Files below that prefix map to ZIP paths; resources use package-scoped HTTP-only cookies and recheck the original authorization. Revoking a page or share rejects later resource requests. Sharing does not offer the original ZIP download to visitors.
+Follow the normal management instruction workflow before import. For owner operations and page
+selection in a share, use the [HTTP page-package contract](http-api.md#session-page-packages).
+The page uses the sharing entry point; resources remain package-scoped and authorization is
+rechecked after revocation.
 
 The desktop and CLI owner UI expose Assets → Session pages for package details and import/export/delete. To run a page, include it in a Session share and open its sharing link. Never infer the Session from resource cookies: Backend stays bound to the entry's own sharing token.

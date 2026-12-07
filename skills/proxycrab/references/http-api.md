@@ -1,27 +1,35 @@
 # ProxyCrab management HTTP API
 
-This reference documents the complete local HTTP surface used by ProxyCrab agents.
+This is the authoritative reference for HTTP request/response shapes and bundled helpers' output.
+Lua globals and methods are defined separately in [Lua API](lua-api.md); Session-page method
+signatures are defined in [Backend](session-page-backend.d.ts).
 
 ## Contents
 
-1. [Connection, authentication, and envelopes](#connection-authentication-and-envelopes)
-2. [Agent instructions](#agent-instructions)
-3. [Shared data types](#shared-data-types)
-4. [Configuration](#configuration)
-5. [Proxy lifecycle](#proxy-lifecycle)
-6. [Sessions](#sessions)
-7. [Capture logs](#capture-logs)
-8. [Session views](#session-views)
-9. [Column, filter, and routing scripts](#column-filter-and-routing-scripts)
-10. [Workspace Assets](#workspace-assets)
-11. [Interceptors](#interceptors)
-12. [Active breakpoints](#active-breakpoints)
-13. [Bypass traffic](#bypass-traffic)
-14. [Certificate authority](#certificate-authority)
-15. [System logs](#system-logs)
-16. [Errors and lifecycle notes](#errors-and-lifecycle-notes)
-17. [Clash subscription](#clash-subscription)
-18. [Redaction library and bindings](#redaction-library-and-bindings)
+1. [Script relative paths](#script-relative-paths)
+2. [Script display metadata](#script-display-metadata)
+3. [Connection, authentication, and envelopes](#connection-authentication-and-envelopes)
+4. [Agent instructions](#agent-instructions)
+5. [Shared data types](#shared-data-types)
+6. [Configuration](#configuration)
+7. [Build info](#build-info)
+8. [Proxy lifecycle](#proxy-lifecycle)
+9. [Sessions](#sessions)
+10. [Session page packages](#session-page-packages)
+11. [Capture logs](#capture-logs)
+12. [Session views](#session-views)
+13. [Column, filter, and routing scripts](#column-filter-and-routing-scripts)
+14. [Workspace Assets](#workspace-assets)
+15. [Interceptors](#interceptors)
+16. [Active breakpoints](#active-breakpoints)
+17. [Bypass traffic](#bypass-traffic)
+18. [Certificate authority](#certificate-authority)
+19. [Clash subscription](#clash-subscription)
+20. [System logs](#system-logs)
+21. [Errors and lifecycle notes](#errors-and-lifecycle-notes)
+22. [Redaction library and bindings](#redaction-library-and-bindings)
+23. [WebSocket message capture](#websocket-message-capture)
+24. [Session configuration ZIPs and intent imports](#session-configuration-zips-and-intent-imports)
 
 ## Script relative paths
 
@@ -87,7 +95,7 @@ authentication and route permissions. Bundled Agent scripts accept a remote `--b
 `PROXYCRAB_API_URL` only when `PROXYCRAB_API_KEY` is set. Prefer authenticated TLS or an SSH local
 port forward because plain HTTP exposes the Bearer key and captured data.
 
-Except for the raw AGENTS.md, body, and Asset download endpoints documented below, every success is:
+Except for endpoints explicitly documented as raw text, bytes, ZIP, or SSE, success responses use:
 
 ```json
 {
@@ -96,7 +104,7 @@ Except for the raw AGENTS.md, body, and Asset download endpoints documented belo
 }
 ```
 
-Every failure is:
+JSON error responses use:
 
 ```json
 {
@@ -108,7 +116,12 @@ Every failure is:
 }
 ```
 
-Requests and responses use `application/json`. URL path segments and query values must be
+JSON helpers and `apiRequest` in `scripts/lib/common.mjs` consume the HTTP envelope and return
+task data without that outer wrapper; helpers may aggregate or transform it. A direct HTTP client
+receives the envelope shown above. Raw text and byte helpers retain their documented formats;
+`overview.mjs` combines instruction text and JSON as described under [Agent instructions](#agent-instructions).
+
+JSON requests and responses use `application/json`. URL path segments and query values must be
 percent-encoded normally.
 
 ### Mutation side effects
@@ -126,6 +139,15 @@ with `Content-Type: text/plain; charset=utf-8`.
 
 The user's current explicit request takes precedence over the returned document. If the endpoint is
 unavailable, use the Skill's conservative built-in behavior. This read is stateless.
+
+`scripts/overview.mjs` completes this read before requesting proxy status and Sessions, then reads
+the view with the returned active Session ID. It prints AGENTS.md as plain text, then
+`<!-- proxy-crab-overview-json -->`, then JSON `{proxy_status, sessions, session_view}`.
+No active Session produces `session_view: null`; a failed Session-list read produces
+`{unavailable: "sessions_unavailable"}` without querying a view. Other failed fields retain their
+API reason. Failed instructions print `# agents.md unavailable: <reason>` instead of a policy.
+The helper prints readable AGENTS.md even when all other reads fail (empty text is also success),
+and exits non-zero only when every attempted read fails.
 
 Preset management is unavailable through the Agent HTTP API.
 
@@ -179,7 +201,9 @@ Exactly one of:
 { "status": "failed", "message": "bind failed" }
 ```
 
-`started_at` is a Unix-millisecond timestamp and is exposed only while the listener is running.
+`status` selects the variant; running fields belong directly to the status object, not a nested
+`running` object. `started_at` is a Unix-millisecond timestamp and is exposed only while the
+listener is running.
 `active_netlog` maps Session IDs to exact active capture IDs and is the sole activity source for
 netlogs. `active_bypass_count` is the total number of active transparent-forwarding records.
 Persisted `outcome` and `stage` continue to represent result and execution phase; they do not imply
@@ -284,6 +308,35 @@ the raw endpoints below. An empty original request or response is represented as
 creating a blob file. An empty string replacement is also `empty` and is stored in capture metadata;
 ProxyCrab does not create `.modified` capture blobs. The raw body endpoint still returns a
 successful zero-byte stream.
+
+### HTTP headers
+
+Header names are case-insensitive and each name can have multiple values. Their JSON representation
+belongs to the endpoint's data type:
+
+| Surface | Representation |
+| --- | --- |
+| Capture detail: `request.headers`, `response.headers` | Array of `{name: string, value: string}` entries; repeated names are separate values |
+| Interceptor entry snapshot: each side's `headers` | Object mapping each name to a string array |
+| Replay request: `headers` | Array of `[name, value]` string pairs; repeated names are separate pairs |
+
+These HTTP values are serialized data, not the [Lua Header API](lua-api.md#header-api).
+
+### ApplyFilterResult
+
+Filter validation/application returns:
+
+```json
+{"diagnostics":[],"references":[{"kind":"filter","id":"business/check","start":1,"end":15}],"view":null}
+```
+
+Diagnostics contain `message`, `start`, `end`; references contain `kind` (`column` or `filter`),
+`id`, `start`, `end`. Ranges are zero-based UTF-16 offsets with an exclusive end, not byte offsets;
+filter ID ranges exclude `#`. References parsed before a syntax failure are retained.
+Valid input has no diagnostics. Invalid input returns diagnostics and `view:null`; valid dryrun
+also returns `view:null`, while an authorized management save returns the saved Session view.
+The share entry point never persists and returns `view:null`. Operational failures use the error
+envelope. See [Session filter application](#put-apisessions3filter) for requests and side effects.
 
 ### CaptureError
 
@@ -390,7 +443,7 @@ uses ordinary management authentication. It returns only currently non-archived 
 
 Presence means sharing is enabled; disabled, archived, and deleted Sessions are omitted. No token,
 redaction binding, or unrelated state is returned. Restored Sessions reappear if sharing remains
-enabled. Ordering is unspecified. Use `scripts/session-share-list.mjs` to inspect summaries.
+enabled. Ordering is unspecified.
 A denied/failed read does not mean all shares are disabled: preserve last known state,
 or treat it as unknown if none was loaded.
 
@@ -478,7 +531,7 @@ Given `/session?token=…`, preserve the origin and send the decoded token as ex
 `Authorization` header (that header is ignored). POST bodies use `Content-Type: application/json`.
 The server fixes the Session from the token; omit `session_id` because any supplied value is ignored.
 The page URL may also have `id`, which selects a capture, not a Session. Start with bootstrap and
-then query IDs and details; see the runnable example in [SKILL.md](../SKILL.md#read-a-session-sharing-link).
+then query IDs and details. A runnable Node.js example follows the table below.
 
 All paths below are relative to the link's origin and require `?token=…` (or `&token=…` when other
 query parameters are present). JSON success responses use `{"ok":true,"data":…}`; errors use
@@ -489,7 +542,7 @@ query parameters are present). JSON success responses use `{"ok":true,"data":…
 | `GET /share-api/bootstrap` | Returns `{session, view, proxy_status, api_port, session_config_download, redaction_revision}` for the shared Session. The top-level `redaction_revision` is the resolved script content hash or null when unbound. |
 | `GET /share-api/session-view` | Returns configuration only: `{session_id,columns,filter}`, without resolving redaction scripts or returning a revision. |
 | `GET /share-api/session-interceptors` | Returns `{session_id,request,response}` for the Token's Session, ignoring a supplied `session_id`. Ordered items contain only `{name,display_name?,enabled,valid}`; no library source. GET only; no write methods. |
-| `GET /share-api/proxy/status` | Returns scoped proxy status; use `running.active_netlog` for current activity. Other Sessions and global bypass counts are excluded. |
+| `GET /share-api/proxy/status` | Returns scoped [ProxyStatus](#proxystatus). Other Sessions and global bypass counts are excluded. |
 | `GET /share-api/changes` | SSE (`text/event-stream`). JSON data frames contain `{resources,session_id,session_config_download,redaction_revision}`. Each connection and broadcast overflow emits `all`; reconnect and re-read state without a cursor. Proxy changes are scoped to this Session. Named `error` frames carry `{code,message}`; revoked/unavailable shares close the stream. |
 | `POST /share-api/logs/ids` | Same body/result as `POST /api/logs/ids` below: optional `filter`, `ids`, exclusive `min_id`/`max_id`, `limit` (default/max 10000). Returns `{matched_ids, in_progress_ids}`. `{}` matches all, without changing the saved filter. |
 | `POST /share-api/logs/views` | `{"logs":[{"id":42,"updated_at":123}],"view":{"columns":[{"kind":"method","width":50}]}}`. At most 200 rows; timestamps and `view` are optional. Same table payload and conditional row semantics as `/api/logs/views`. |
@@ -515,6 +568,43 @@ replay, export, breakpoint control, or `/agents.md` routes. Share reads honor ef
 `share_session_unavailable` means the Session is unavailable (for example archived). Disabling sharing invalidates the token. Process exit invalidates temporary shares; persistent shares
 restore the same token on restart. Report these errors rather than falling back to management
 credentials; report `redaction_failed` without changing the policy.
+
+Runnable example. `PROXYCRAB_SHARE_URL` holds the supplied link; it finds captures whose URI
+contains `/checkout`:
+
+```bash
+node --input-type=module <<'JS'
+const link = new URL(process.env.PROXYCRAB_SHARE_URL);
+const tokens = link.searchParams.getAll("token");
+if (tokens.length !== 1 || !tokens[0]) throw new Error("Expected one share token");
+async function read(path, body) {
+  const url = new URL(path, link.origin);
+  url.searchParams.set("token", tokens[0]);
+  const response = await fetch(url, {
+    ...(body === undefined ? {} : {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+    signal: AbortSignal.timeout(40000),
+  });
+  const result = await response.json();
+  if (!response.ok || !result.ok) throw new Error(result.error?.code ?? `HTTP ${response.status}`);
+  return result.data;
+}
+const bootstrap = await read("/share-api/bootstrap");
+const matches = await read("/share-api/logs/ids", {
+  filter: { option: { kind: "column", column: { kind: "uri" }, regex: false }, input: "/checkout" },
+  limit: 50,
+});
+console.log(JSON.stringify({ session_id: bootstrap.session.id, ...matches }));
+JS
+```
+
+For a full ID page, continue with the smallest matched ID as exclusive `max_id` and stop on a short
+page; batch table rows through `/share-api/logs/views` with at most 200 `{"id":N}` entries per call.
+`view` and `/share-api/session-view` return configuration only; supported capture reads still fail
+closed under a failed redaction policy.
 
 ### HAR API boundary
 
@@ -569,13 +659,63 @@ the listener remains running. Setting the current value again is a no-op for con
 
 ## Session page packages
 
-See [Session pages](session-pages.md) for the package format, `./init.js` Backend import, raw ZIP upload, owner export/delete and page-sharing configuration. The management routes are `GET`/`POST /api/session-pages` and `GET`/`DELETE /api/session-pages/{id}`. Import/delete default to approval. Set `session_share_config.session_pages` to selected IDs; omission preserves them and `[]` clears them without rotating the token.
+See [Session pages](session-pages.md) for the package format and `./init.js` Backend import.
+`GET /api/session-pages` lists manifests and sizes; `GET /api/session-pages/{id}` exports the
+original ZIP to its owner; `DELETE /api/session-pages/{id}` deletes it. Upload is a raw
+`application/zip` body to `POST /api/session-pages?replace=false`. Import/delete default to approval.
+These packages are separate from Session configuration bundles.
+
+Set `session_share_config.session_pages` to selected IDs through `POST /api/session-shares`.
+Omission preserves them and `[]` clears them without rotating the token; preserve other settings
+as requested. Missing packages are cleaned automatically. Selected pages use
+`/session-pages/<id>/?token=...` with the same Session token. Files map to ZIP paths, while resources
+use package-scoped HTTP-only cookies and recheck the original authorization. Revoking a page or
+share rejects later resource requests. Visitors cannot download the original ZIP.
 
 ## Capture logs
 
 Log endpoints accept an optional Session. POST requests use `session_id` in JSON; detail/body
 requests use the query string. Omitting it selects the active Session. If no Session is active, the
 response is `409 conflict`.
+
+### Session-view table helper
+
+`scripts/log-get.mjs` reads table rows, not a full capture detail. It resolves the Session and reads
+its configuration once through [Session view](#get-apisession-viewsession_id3), then explicitly uses
+that Session ID, filter, and columns for all ID queries and batch rendering. Nothing is saved.
+
+```bash
+node <skill-dir>/scripts/log-get.mjs
+node <skill-dir>/scripts/log-get.mjs --session-id 3 --column method --column script:business/trace --dsl "@code(ext'504')" --count 20
+node <skill-dir>/scripts/log-get.mjs --reverse --count 0
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--session-id ID` | Optional; defaults to the active Session. No active Session is an error, not an empty result. |
+| `--column KEY` | Repeatable; replaces the entire column list in argument order. Omission preserves the Session columns. Builtins: `method`, `uri`, `code`, `source`, `stage`, `created_at`, `updated_at`; saved columns: `script:NAME`. Existing columns retain their configuration; additional columns use width 100 for rendering only. |
+| `--dsl EXPRESSION` | Overrides the saved filter, without combining or persisting it. `--dsl ""` matches all. Omission passes the complete saved filter as-is, including column or named-Lua filters. |
+| `--count N` | Non-negative integer, default 50. Zero checks for a match without rendering rows. |
+| `--reverse` | Selects by ascending ID (oldest first), instead of descending ID. Sorting precedes selecting the requested count. |
+
+Output is unwrapped task JSON with `session_id`, the actual `filter`, and
+[`columns`, `rows`, `exceptions`](#post-apilogsviews), plus boolean `hasmore`. Cells and exceptions
+come from the backend unchanged; row order follows the requested direction. It is not the
+`request`/`response` capture-detail shape.
+
+The helper queries at most `count + 1` matching IDs to detect whether another match exists, using
+exclusive directional bounds when more than 10,000 IDs are needed. It renders only the selected
+IDs, in batches of at most 200, without conditional `updated_at` timestamps. `hasmore` describes
+matching IDs, not successfully rendered row count: a capture removed during rendering remains an
+exception rather than being replaced by the lookahead row. With `count=0`, `hasmore` means at least
+one match exists and `rows`/`exceptions` are empty. No `total` is computed. A selective filter can
+still scan the entire range when fewer matches exist; lookahead does not bound filter execution work.
+
+The saved view is not the UI's unsaved editor, local sorting, viewport, or cached results. Log content
+and script sources may change during reading, and identities may have different redaction policies;
+this is not an atomic snapshot or a guarantee of identical UI data. Permission, redaction, and other
+API failures stop the helper with no partial stdout or credential fallback. For full capture detail
+and bodies, use the endpoints below.
 
 ### `POST /api/logs/ids`
 
@@ -635,7 +775,7 @@ The arrays may overlap. Use `matched_ids` for result membership. `in_progress_id
 persisted in-progress records that are also active in the current run's authoritative status; stale
 unfinished records from earlier runs are excluded. Keep re-evaluating those IDs until they complete.
 When an ID leaves `in_progress_ids`, re-evaluate it once more and use that final `matched_ids`
-membership; current activity still comes only from `ProxyStatus.running.active_netlog`.
+membership; current activity still comes only from [ProxyStatus](#proxystatus).
 
 ### DSL with `POST /api/logs/ids`
 
@@ -767,6 +907,10 @@ appear in neither `rows` nor `exceptions`.
 
 ### `GET /api/logs/{id}?session_id=3`
 
+The capture payload contains HTTP sides named `request` and `response`. These are serialized
+metadata and bodies, not the Lua sandbox's request/response objects. Headers follow the
+[capture representation](#http-headers); Body detail follows [BodyPayload](#bodypayload).
+
 Returns:
 
 ```json
@@ -784,7 +928,11 @@ Returns:
     "method": "POST",
     "uri": "https://example.com/api/orders",
     "version": "HTTP/1.1",
-    "headers": [{ "name": "content-type", "value": "application/json" }],
+    "headers": [
+      { "name": "content-type", "value": "application/json" },
+      { "name": "cookie", "value": "session=demo" },
+      { "name": "cookie", "value": "sl_session=demo-ticket" }
+    ],
     "tags": { "environment": "staging" },
     "body": { "type": "json", "content": { "sku": "A-1" } }
   },
@@ -999,13 +1147,12 @@ Saves only the Session filter and preserves its columns:
 ```
 
 `dryrun` defaults to false. Both dryrun and application return
-`{diagnostics,references,view}`; diagnostics are structured UTF-16 ranges (see the DSL reference).
+[ApplyFilterResult](#applyfilterresult), including diagnostics and reference ranges.
 An invalid filter never persists. Dryrun performs validation only, without Lua execution, log
 scanning or change events. Non-dryrun validates first and then saves only if valid,
 returning the updated Session view; otherwise `view` is null. The sharing application entry point
 never saves, and request bodies have no local/persistence field. Operational failures retain the
 normal error envelope. Standalone DSL/regex validation endpoints are removed.
-Use `filter-apply.mjs --session-id 3 --uri /api --dryrun` to validate without saving.
 
 ## Column, filter, and routing scripts
 
@@ -1035,7 +1182,10 @@ Successful HTTP and desktop column-script writes notify open views through the s
 Views referencing those names invalidate only the matching keyed cells and recalculate visible
 values even when capture timestamps are unchanged. Unrelated cells, row metadata and LRU entries
 are retained; per-column generations reject obsolete in-flight results, including after removal and
-readdition of the same column. Filters depending
+readdition of the same column. The main table caches cells by column content identity: duplicate
+builtin or saved-script columns share values and errors while keeping independent widths, reorder or
+resize does not rerun scripts, and removing the last reference of a script reclaims its cells.
+Filters depending
 on a changed column are re-evaluated. Shared viewers receive named invalidations over SSE,
 including source-only edits without exposing the source. No page reload or proxy restart is required.
 To verify a value through the API, render the same capture with `logs:[{id:42}]` and omit its
@@ -1265,6 +1415,9 @@ Returns newest-first pagination:
 ```
 
 Default limit is 200; valid range is 1–1000. Outcomes are `in_progress`, `success`, and `failed`.
+`reason` is `no_active_session` (no routing script and no active Session), `script_bypass`
+(routing script returned bypass), `routing_script_error` (script failed to load or run, or its target
+Session does not exist or is archived), or `session_pin_failed`.
 
 ```text
 POST   /api/bypass/delete      body: {"ids":[1,2,3]}
@@ -1273,7 +1426,7 @@ DELETE /api/bypass             clears all terminal and stale entries
 
 Batch and clear return `{ "deleted": N }`. Use the batch endpoint with a one-element `ids` array
 to delete a single entry. A current-run in-progress entry cannot be deleted and clearing skips it. An in-progress entry is stale and deletable when the
-proxy is not running or its `created_at` is earlier than `ProxyStatus.running.started_at`. Database
+proxy is not running or its `created_at` is earlier than the running status's `started_at`. Database
 open and proxy start/stop preserve its outcome; generation-scoped forced draining may still mark
 that generation's unfinished rows failed with `error: "proxy_shutdown"`.
 
@@ -1289,12 +1442,10 @@ Regenerating the CA updates the file at the same URL. Use a non-loopback IPv4 re
 the device downloading the certificate.
 
 ```bash
-node <skill-dir>/scripts/certificate-download.mjs --out /tmp/proxycrab-ca.crt
+curl --fail --silent --show-error http://127.0.0.1:18089/ca.crt --output /tmp/proxycrab-ca.crt
 ```
 
-The script uses the usual base URL options and reports the saved path and byte count. Its shared
-CLI connection helper still requires `PROXYCRAB_API_KEY` for remote base URLs; browsers and other
-HTTP clients can download this public file without authentication.
+Use the service's reachable origin for a remote download; no management credential is needed.
 
 ## Clash subscription
 
