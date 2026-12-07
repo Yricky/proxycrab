@@ -278,8 +278,8 @@ const guideLines = computed(() =>
             <FilterBar
               :filter="logs.appliedFilter"
               :session-id="logs.sessionId"
-              :syncing="Boolean(backend.replaceSessionFilter)"
-              :apply-filter="(filter) => logs.applyFilter(filter)"
+              :syncing="Boolean(backend.replaceSessionView)"
+              :apply-filter="(filter, dryrun) => logs.applyFilter(filter, dryrun)"
             />
             <InterceptorPipeline :logs="logs" />
           </div>

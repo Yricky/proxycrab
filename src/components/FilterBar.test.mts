@@ -6,8 +6,7 @@ import type { SessionFilter } from "../api/generated/SessionFilter";
 import type { DslValidation } from "../api/generated/DslValidation";
 
 const backend = vi.hoisted(() => ({
-  validateFilterDsl: vi.fn() as ReturnType<typeof vi.fn> | undefined,
-  validateFilterRegex: vi.fn(),
+  applyFilter: vi.fn() as ReturnType<typeof vi.fn> | undefined,
   listColumnScripts: vi.fn(),
   listFilterScripts: vi.fn(),
 }));
@@ -120,7 +119,9 @@ async function settleValidation() {
   await flush();
 }
 async function mount(filter: SessionFilter) {
-  props = reactive({ filter, sessionId: 3, syncing: true, applyFilter: vi.fn(async () => true) });
+  props = reactive({ filter, sessionId: 3, syncing: true,
+    applyFilter: vi.fn(async (filter: SessionFilter, dryrun = false) => backend.applyFilter!(3, { filter, dryrun })),
+  });
   app = renderer.createApp({ render: () => h(FilterBar, props) });
   app.provide(ssrContextKey, {});
   app.mixin({
@@ -132,14 +133,14 @@ async function mount(filter: SessionFilter) {
   const root = node();
   app.mount(root);
   await settleValidation();
+  props.applyFilter.mockClear();
   return root;
 }
 
 beforeEach(() => {
   closeFind.mockClear();
   vi.useFakeTimers();
-  backend.validateFilterDsl = vi.fn().mockResolvedValue({ diagnostics: [], references: [] });
-  backend.validateFilterRegex.mockReset().mockResolvedValue(null);
+  backend.applyFilter = vi.fn().mockResolvedValue({ diagnostics: [], references: [], view: null });
   backend.listColumnScripts.mockResolvedValue([]);
   backend.listFilterScripts.mockResolvedValue([]);
   vi.stubGlobal("document", new EventTarget());
@@ -232,42 +233,50 @@ test("DSL disables links in both views and find only in single-line view", async
   expect(props.applyFilter).not.toHaveBeenCalled();
 });
 
-test("DSL validation prevents application and stale validation cannot overwrite a newer result", async () => {
-  await mount(column("old"));
-  let finish!: (result: DslValidation) => void;
-  backend.validateFilterDsl!.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
-  await view.toggleProfessional();
+test("Enter immediately applies through the API while dryrun validation is pending", async () => {
+  await mount({ option: { kind: "dsl" }, input: "@uri('old')" });
+  backend.applyFilter!.mockClear();
+  view.draft.input = "@uri('new')";
+  await flush();
   expect(view.regexValidating).toBe(true);
-  await view.apply();
-  expect(props.applyFilter).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(500);
-  backend.validateFilterDsl!.mockResolvedValueOnce({
-    diagnostics: [{ message: "invalid regex", start: 5, end: 11 }],
-    references: [],
+  input.keydown({ key: "Enter", preventDefault: vi.fn(), stopPropagation: vi.fn() });
+  await flush();
+  expect(backend.applyFilter).toHaveBeenCalledExactlyOnceWith(3, {
+    filter: { option: { kind: "dsl" }, input: "@uri('new')" }, dryrun: false,
   });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(backend.applyFilter).toHaveBeenCalledTimes(1);
+});
+
+test("an old dryrun cannot overwrite application diagnostics; invalid drafts remain editable", async () => {
+  await mount({ option: { kind: "dsl" }, input: "@uri('old')" });
+  let finish!: (result: DslValidation) => void;
+  backend.applyFilter!.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  view.draft.input = "@uri('draft')";
+  await flush();
+  await vi.advanceTimersByTimeAsync(500);
+  backend.applyFilter!.mockResolvedValueOnce({ diagnostics: [{ message: "invalid regex", start: 5, end: 11 }], references: [], view: null });
   view.draft.input = "@uri(reg'[')";
-  await settleValidation();
+  await flush();
+  await view.apply();
+  expect(view.regexError).toBe("invalid regex");
+  expect(view.draft.input).toBe("@uri(reg'[')");
+  expect(props.filter.input).toBe("@uri('old')");
   finish({ diagnostics: [], references: [] });
   await flush();
   expect(view.regexError).toBe("invalid regex");
-  await view.apply();
-  expect(props.applyFilter).not.toHaveBeenCalled();
-  backend.validateFilterDsl!.mockResolvedValue({ diagnostics: [], references: [] });
   view.draft.input = "@uri('new')";
-  await settleValidation();
+  await flush();
   await view.apply();
-  expect(props.applyFilter).toHaveBeenCalledWith({ option: { kind: "dsl" }, input: "@uri('new')" });
+  expect(view.regexError).toBeNull();
+  expect(props.applyFilter).toHaveBeenLastCalledWith({ option: { kind: "dsl" }, input: "@uri('new')" }, false);
 });
 
 test("single-line Enter applies; multiline Enter stays editable and Ctrl/Cmd+Enter applies", async () => {
   await mount({ option: { kind: "dsl" }, input: "@uri('old')" });
   view.draft.input = "@uri('new')";
   await settleValidation();
+  props.applyFilter.mockClear();
   const event = (extra = {}) => ({
     key: "Enter",
     preventDefault: vi.fn(),
@@ -293,18 +302,18 @@ test("DSL validation debounces 500ms and cancels pending work on mode exit", asy
   await mount(column("old"));
   await view.toggleProfessional();
   await vi.advanceTimersByTimeAsync(499);
-  expect(backend.validateFilterDsl).not.toHaveBeenCalled();
+  expect(backend.applyFilter).not.toHaveBeenCalled();
   view.draft.input = "#latest()";
   await flush();
   await vi.advanceTimersByTimeAsync(499);
-  expect(backend.validateFilterDsl).not.toHaveBeenCalled();
+  expect(backend.applyFilter).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
-  expect(backend.validateFilterDsl).toHaveBeenCalledExactlyOnceWith("#latest()");
+  expect(backend.applyFilter).toHaveBeenCalledExactlyOnceWith(3, { filter: { option: { kind: "dsl" }, input: "#latest()" }, dryrun: true });
   view.draft.input = "#pending()";
   await flush();
   await view.toggleProfessional();
   await vi.advanceTimersByTimeAsync(500);
-  expect(backend.validateFilterDsl).toHaveBeenCalledTimes(1);
+  expect(backend.applyFilter).toHaveBeenCalledTimes(1);
 });
 
 test("structured diagnostics become model markers, and completion is model-scoped", async () => {
@@ -377,7 +386,7 @@ test("structured diagnostics become model markers, and completion is model-scope
 });
 
 test("professional entry is unavailable without the validation API", async () => {
-  backend.validateFilterDsl = undefined;
+  backend.applyFilter = undefined;
   const root = await mount(column("abc"));
   await view.toggleProfessional();
   expect(view.draft).toEqual(column("abc"));

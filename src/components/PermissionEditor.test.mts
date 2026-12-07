@@ -17,7 +17,6 @@ const redactedActions = [
   "GET /api/breakpoints/{id}/body",
   "POST /api/breakpoints/{id}/extend",
   "POST /api/breakpoints/{id}/execute",
-  "GET /api/session-view",
   "GET /api/bypass",
 ];
 const actionIds = [

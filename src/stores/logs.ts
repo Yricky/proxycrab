@@ -4,6 +4,7 @@ import type { HttpApiChange } from "../api/generated/HttpApiChange";
 import type { Column } from "../api/generated/Column";
 import type { LogViewRow } from "../api/generated/LogViewRow";
 import type { LogViewsPayload } from "../api/generated/LogViewsPayload";
+import type { ApplyFilterResult } from "../api/generated/ApplyFilterResult";
 import type { SessionFilter } from "../api/generated/SessionFilter";
 import { LruKeys } from "../utils/lru";
 import { columnKey } from "../utils/column-key";
@@ -549,11 +550,11 @@ export function createLogsStore() {
       const targetGeneration = ++generation;
       this.loading = true;
       this.loadProgress = null;
-      this.syncAppliedFilter(filter);
-      this.clearIds();
       try {
         await this.loadAllIds(sessionId, targetGeneration, filter);
-        return logsStore.sessionId === sessionId && generation === targetGeneration;
+        if (logsStore.sessionId !== sessionId || generation !== targetGeneration) return false;
+        this.syncAppliedFilter(filter);
+        return true;
       } catch (error) {
         if (logsStore.sessionId === sessionId && generation === targetGeneration) {
           reportError(error, t("过滤失败"));
@@ -567,32 +568,25 @@ export function createLogsStore() {
       }
     },
 
-    /**
-     * 应用过滤。主内容区是唯一"同步到后端"的过滤面：写回 Session 配置，并接受后端
-     * 后续的过滤变更；没有 filterPersistence 能力的面（分享页）只本地生效。
-     */
-    async applyFilter(filter: SessionFilter): Promise<boolean> {
+    /** dryrun validates only; failed validation or queries preserve the displayed filter and IDs. */
+    async applyFilter(filter: SessionFilter, dryrun = false): Promise<ApplyFilterResult | null> {
       const sessionId = logsStore.sessionId;
-      if (sessionId === null) return false;
+      if (sessionId === null || !backend.applyFilter) return null;
       const targetGeneration = generation;
-      const previous = cloneSessionFilter(this.appliedFilter);
-      this.syncAppliedFilter(filter);
-      const replaceFilter = backend.replaceSessionFilter;
-      if (replaceFilter) {
-        try {
-          await replaceFilter(sessionId, cloneSessionFilter(filter));
-          if (logsStore.sessionId !== sessionId || generation !== targetGeneration) {
-            return false;
-          }
-        } catch (error) {
-          if (logsStore.sessionId === sessionId && generation === targetGeneration) {
-            this.syncAppliedFilter(previous);
-            reportError(error, t("保存过滤条件失败"));
-          }
-          return false;
+      try {
+        const result = await backend.applyFilter(sessionId, {
+          filter: cloneSessionFilter(filter), dryrun,
+        });
+        if (logsStore.sessionId !== sessionId || generation !== targetGeneration) return null;
+        if (dryrun || result.diagnostics.length > 0) return result;
+        return await this.reloadFilter(filter) ? result : null;
+      } catch (error) {
+        if (logsStore.sessionId === sessionId && generation === targetGeneration) {
+          if (dryrun) throw error;
+          reportError(error, t("过滤失败"));
         }
+        return null;
       }
-      return this.reloadFilter(filter);
     },
 
     async syncSessionView(change: HttpApiChange): Promise<void> {
@@ -623,7 +617,7 @@ export function createLogsStore() {
         if (logsStore.sessionId !== sessionId) return;
         this.applyColumns(view.columns);
         // 分享页保留自己的过滤条件；可写视图跟随后端保存的过滤条件。
-        const filter = backend.replaceSessionFilter ? view.filter : this.appliedFilter;
+        const filter = backend.replaceSessionView ? view.filter : this.appliedFilter;
         if (refreshFilter || !sameFilter(this.appliedFilter, filter)) {
           await this.reloadFilter(filter);
         }

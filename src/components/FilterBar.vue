@@ -22,6 +22,7 @@ import type { FilterOption } from "../api/generated/FilterOption";
 import type { HttpApiChange } from "../api/generated/HttpApiChange";
 import { resourceKinds, useBackendChanges } from "../utils/api-changes";
 import type { SessionFilter } from "../api/generated/SessionFilter";
+import type { ApplyFilterResult } from "../api/generated/ApplyFilterResult";
 import type { DslValidation } from "../api/generated/DslValidation";
 import type { Script } from "../api/types";
 import { reportError } from "../stores/app";
@@ -63,8 +64,8 @@ const props = defineProps<{
   filter: SessionFilter;
   sessionId: number | null;
   syncing: boolean;
-  /** 应用过滤；返回 false 表示未生效，组件回滚草稿。 */
-  applyFilter: (filter: SessionFilter) => Promise<boolean>;
+  /** Both dryrun and application return structured diagnostics; null means an operational failure. */
+  applyFilter: (filter: SessionFilter, dryrun?: boolean) => Promise<ApplyFilterResult | null>;
 }>();
 
 const root = ref<HTMLElement | null>(null);
@@ -85,6 +86,7 @@ const regexError = ref<string | null>(null);
 const regexValidating = ref(false);
 const dslValidation = ref<{ input: string; result: DslValidation } | null>(null);
 let validationSequence = 0;
+let validationTimer: ReturnType<typeof setTimeout> | undefined;
 
 const filterActive = computed(
   () =>
@@ -170,34 +172,27 @@ watch(
       draft.value.option?.kind === "dsl" ||
       (draft.value.option?.kind === "column" && draft.value.option.regex),
     input: draft.value.input,
+    filter: cloneSessionFilter(draft.value),
+    sessionId: props.sessionId,
     scripts: draft.value.option?.kind === "dsl" ? [columnScripts.value, filterScripts.value] : null,
   }),
-  ({ dsl, enabled, input }, _previous, onCleanup) => {
+  ({ dsl, enabled, input, filter }, _previous, onCleanup) => {
     const sequence = ++validationSequence;
     let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     onCleanup(() => {
       active = false;
-      if (timer !== undefined) clearTimeout(timer);
+      clearTimeout(validationTimer);
     });
     regexError.value = null;
     dslValidation.value = null;
-    regexValidating.value = enabled;
-    if (!enabled) return;
+    regexValidating.value = enabled && !applying.value;
+    if (!enabled || applying.value || !backend.applyFilter) return;
     async function validate(): Promise<void> {
       try {
-        if (dsl) {
-          const result = await backend.validateFilterDsl?.(input);
-          if (!active || sequence !== validationSequence) return;
-          if (result) {
-            dslValidation.value = { input, result };
-            regexError.value = result.diagnostics[0]?.message ?? null;
-          }
-        } else {
-          const error = await backend.validateFilterRegex(input);
-          if (!active || sequence !== validationSequence) return;
-          regexError.value = error;
-        }
+        const result = await props.applyFilter(filter, true);
+        if (!active || sequence !== validationSequence || !result) return;
+        dslValidation.value = { input, result };
+        regexError.value = result.diagnostics[0]?.message ?? null;
       } catch (cause) {
         if (active && sequence === validationSequence)
           regexError.value = cause instanceof Error ? cause.message : String(cause);
@@ -205,7 +200,7 @@ watch(
         if (active && sequence === validationSequence) regexValidating.value = false;
       }
     }
-    if (dsl) timer = setTimeout(() => void validate(), 500);
+    if (dsl) validationTimer = setTimeout(() => void validate(), 500);
     else void validate();
   },
   { immediate: true },
@@ -221,7 +216,7 @@ watch(
 );
 
 async function toggleProfessional(): Promise<void> {
-  if (applying.value || !backend.validateFilterDsl) return;
+  if (applying.value || !backend.applyFilter) return;
   menuOpen.value = false;
   closeGroupPopup();
   if (professional.value) {
@@ -262,18 +257,21 @@ async function refreshAfterScriptChange(): Promise<void> {
 }
 
 async function apply(): Promise<void> {
-  if (
-    !draft.value.option ||
-    !dirty.value ||
-    applying.value ||
-    regexValidating.value ||
-    regexError.value
-  ) {
-    return;
-  }
+  await nextTick();
+  if (!dirty.value || applying.value) return;
+  clearTimeout(validationTimer);
+  ++validationSequence;
+  regexValidating.value = false;
   applying.value = true;
+  const filter = cloneSessionFilter(draft.value);
+  const sessionId = props.sessionId;
   try {
-    await props.applyFilter(cloneSessionFilter(draft.value));
+    const result = await props.applyFilter(filter, false);
+    if (props.sessionId !== sessionId || JSON.stringify(draft.value) !== JSON.stringify(filter)) return;
+    if (result) {
+      dslValidation.value = { input: filter.input, result };
+      regexError.value = result.diagnostics[0]?.message ?? null;
+    }
   } finally {
     applying.value = false;
   }
@@ -281,15 +279,8 @@ async function apply(): Promise<void> {
 
 async function selectNone(): Promise<void> {
   menuOpen.value = false;
-  const previous = cloneSessionFilter(props.filter);
   draft.value = emptySessionFilter();
-  applying.value = true;
-  try {
-    const applied = await props.applyFilter(emptySessionFilter());
-    if (!applied) draft.value = previous;
-  } finally {
-    applying.value = false;
-  }
+  await apply();
 }
 
 function selectColumn(column: FilterColumn): void {
@@ -361,12 +352,7 @@ async function selectGroup(row: ColumnGroupRow): Promise<void> {
     option: { kind: "column", column, regex: true },
     input: row.pattern,
   };
-  applying.value = true;
-  try {
-    await props.applyFilter(cloneSessionFilter(draft.value));
-  } finally {
-    applying.value = false;
-  }
+  await apply();
 }
 
 function toggleGroupRow(row: ColumnGroupRow): void {
@@ -428,7 +414,7 @@ onBeforeUnmount(() => {
 <template>
   <div ref="root" class="filter-row">
     <button
-      v-if="backend.validateFilterDsl"
+      v-if="backend.applyFilter"
       class="btn icon fb-professional"
       :class="{ active: professional }"
       :aria-pressed="professional"

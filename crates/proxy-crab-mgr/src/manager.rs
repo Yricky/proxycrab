@@ -46,8 +46,8 @@ pub(crate) mod redaction;
 use redaction::{ReadPolicy, ReadRedactor};
 
 /// Validate syntax and referenced script identities without executing Lua or reading captures.
-pub async fn validate_filter_dsl(
-    manager: &dyn ProxyCrabManager,
+async fn validate_filter_dsl(
+    manager: &(impl ProxyCrabManager + ?Sized),
     input: &str,
 ) -> ManagerResult<proxy_crab_mitm::dsl::DslValidation> {
     use proxy_crab_mitm::dsl::{DslDiagnostic, DslReferenceKind};
@@ -116,6 +116,7 @@ pub trait ProxyCrabManager: Send + Sync {
     ) -> ManagerResult<crate::bundle::ImportResult>;
 
     fn reader(&self, script: Option<&str>, api: &str) -> ManagerResult<Arc<dyn ProxyCrabManager>>;
+    fn redaction_revision(&self) -> Option<String>;
     async fn redaction_scripts(&self) -> ManagerResult<Vec<Script>>;
     async fn redaction_script(&self, name: String) -> ManagerResult<Script>;
     async fn create_redaction_script(&self, request: ScriptRequest) -> ManagerResult<()>;
@@ -230,6 +231,70 @@ pub trait ProxyCrabManager: Send + Sync {
         request: ExecuteTemporaryScriptRequest,
     ) -> ManagerResult<TemporaryExecutionResult>;
     async fn session_view(&self, session_id: Option<u64>) -> ManagerResult<SessionViewPayload>;
+    async fn apply_filter(
+        &self,
+        session_id: u64,
+        request: crate::dto::ApplyFilterRequest,
+        persist: bool,
+    ) -> ManagerResult<crate::dto::ApplyFilterResult> {
+        use proxy_crab_mitm::dsl::{DslDiagnostic, DslValidation};
+        // Resolve the Session even for dry runs; operational errors use the normal envelope.
+        self.session_view(Some(session_id)).await?;
+        let mut validation = DslValidation {
+            diagnostics: vec![],
+            references: vec![],
+        };
+        let mut error = None;
+        match &request.filter.option {
+            Some(proxy_crab_mitm::model::FilterOption::Dsl) => {
+                validation = validate_filter_dsl(self, &request.filter.input).await?;
+            }
+            Some(proxy_crab_mitm::model::FilterOption::Column { column, regex }) => {
+                if *regex && !request.filter.input.is_empty() {
+                    error = Regex::new(&request.filter.input)
+                        .err()
+                        .map(|e| e.to_string());
+                }
+                if let FilterColumn::Script { script_name } = column {
+                    if let Err(cause) = self.column_script(script_name.clone()).await {
+                        if cause.code != ErrorCode::NotFound {
+                            return Err(cause);
+                        }
+                        error = Some(format!("unknown column script: {script_name}"));
+                    }
+                }
+            }
+            Some(proxy_crab_mitm::model::FilterOption::Script { script_name }) => {
+                if let Err(cause) = self.filter_script(script_name.clone()).await {
+                    if cause.code != ErrorCode::NotFound {
+                        return Err(cause);
+                    }
+                    error = Some(format!("unknown filter script: {script_name}"));
+                }
+            }
+            None => {}
+        }
+        if let Some(message) = error {
+            validation.diagnostics.push(DslDiagnostic {
+                message,
+                start: 0,
+                end: request.filter.input.encode_utf16().count(),
+            });
+        }
+        let view = if !request.dryrun && persist && validation.diagnostics.is_empty() {
+            Some(
+                self.replace_session_filter(session_id, request.filter)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        Ok(crate::dto::ApplyFilterResult {
+            diagnostics: validation.diagnostics,
+            references: validation.references,
+            view,
+        })
+    }
     async fn replace_session_filter(
         &self,
         session_id: u64,
@@ -814,6 +879,11 @@ impl ProxyCrabManager for MitmManager {
             api: api.into(),
         });
         Ok(Arc::new(reader))
+    }
+    fn redaction_revision(&self) -> Option<String> {
+        self.read_policy
+            .as_ref()
+            .map(|p| proxy_crab_mitm::model::script_content_hash(&p.script.content))
     }
     async fn redaction_scripts(&self) -> ManagerResult<Vec<Script>> {
         self.ensure_redaction_management_enabled()?;
@@ -1852,10 +1922,6 @@ impl ProxyCrabManager for MitmManager {
         let session_id = self.session_id(session_id)?;
         let view = self.runtime.session_view(session_id).map_err(map_error)?;
         Ok(SessionViewPayload {
-            redaction_revision: self
-                .read_policy
-                .as_ref()
-                .map(|p| proxy_crab_mitm::model::script_content_hash(&p.script.content)),
             session_id,
             columns: view.columns,
             filter: view.filter,
@@ -1873,10 +1939,6 @@ impl ProxyCrabManager for MitmManager {
             .map_err(map_error)?;
         self.notify(vec![HttpApiResource::SessionView], Some(session_id));
         Ok(SessionViewPayload {
-            redaction_revision: self
-                .read_policy
-                .as_ref()
-                .map(|p| proxy_crab_mitm::model::script_content_hash(&p.script.content)),
             session_id,
             columns: view.columns,
             filter: view.filter,
@@ -1895,10 +1957,6 @@ impl ProxyCrabManager for MitmManager {
             .map_err(map_error)?;
         self.notify(vec![HttpApiResource::SessionView], Some(session_id));
         Ok(SessionViewPayload {
-            redaction_revision: self
-                .read_policy
-                .as_ref()
-                .map(|p| proxy_crab_mitm::model::script_content_hash(&p.script.content)),
             session_id,
             columns: view.columns,
             filter: view.filter,

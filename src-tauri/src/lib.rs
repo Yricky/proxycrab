@@ -35,7 +35,7 @@ use proxy_crab_mitm::{
     log_buffer::{BufferLayer, LogBuffer},
     model::{
         AppConfig, BreakpointSummary, InterceptorKind, InterceptorScriptContent,
-        InterceptorSnapshot, ProxyStatus, Script, SessionFilter, SessionMetadata, SystemLogEntry,
+        InterceptorSnapshot, ProxyStatus, Script, SessionMetadata, SystemLogEntry,
         TemporaryExecutionResult,
     },
 };
@@ -351,25 +351,6 @@ async fn get_log_views(
 }
 
 #[tauri::command]
-async fn validate_filter_dsl(
-    state: State<'_, BackendState>,
-    input: String,
-) -> Result<proxy_crab_mitm::dsl::DslValidation, ManagerError> {
-    proxy_crab_mgr::validate_filter_dsl(state.manager().as_ref(), &input).await
-}
-
-#[tauri::command]
-fn validate_filter_regex(pattern: String) -> Option<String> {
-    filter_regex_error(&pattern)
-}
-
-fn filter_regex_error(pattern: &str) -> Option<String> {
-    fancy_regex::Regex::new(pattern)
-        .err()
-        .map(|error| error.to_string())
-}
-
-#[tauri::command]
 async fn replay(
     state: State<'_, BackendState>,
     session_id: u64,
@@ -538,14 +519,14 @@ async fn replace_session_view(
 }
 
 #[tauri::command]
-async fn replace_session_filter(
+async fn apply_filter(
     state: State<'_, BackendState>,
     session_id: u64,
-    filter: SessionFilter,
-) -> Result<SessionViewPayload, ManagerError> {
+    request: proxy_crab_mgr::dto::ApplyFilterRequest,
+) -> Result<proxy_crab_mgr::dto::ApplyFilterResult, ManagerError> {
     state
         .manager()
-        .replace_session_filter(session_id, filter)
+        .apply_filter(session_id, request, true)
         .await
 }
 
@@ -1167,8 +1148,6 @@ pub fn run() {
             delete_archived_session,
             get_log_ids,
             get_log_views,
-            validate_filter_regex,
-            validate_filter_dsl,
             get_log,
             get_websocket_messages,
             body_download::fetch_websocket_message_body,
@@ -1185,7 +1164,7 @@ pub fn run() {
             execute_breakpoint_script,
             get_session_view,
             replace_session_view,
-            replace_session_filter,
+            apply_filter,
             list_column_scripts,
             create_column_script,
             get_column_script,
@@ -1301,13 +1280,6 @@ mod tests {
                 .diagnostics
                 .is_empty()
         );
-    }
-
-    #[test]
-    fn filter_regex_validation_supports_lookaround() {
-        assert!(super::filter_regex_error(r"(?i)^get$").is_none());
-        assert!(super::filter_regex_error(r"^(?!xxx).*$").is_none());
-        assert!(super::filter_regex_error("(").is_some());
     }
 
     #[test]

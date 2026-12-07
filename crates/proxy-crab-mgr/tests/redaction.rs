@@ -351,9 +351,11 @@ async fn shared_dsl_is_scoped_redacted_and_query_only() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/share-api/validate-filter-dsl?token={token}"))
+                .uri(format!("/share-api/apply-filter?token={token}"))
                 .header("content-type", "application/json")
-                .body(Body::from(r#"{"input":"@uri(reg'[')"}"#))
+                .body(Body::from(
+                    r#"{"filter":{"option":{"kind":"dsl"},"input":"@uri(reg'[')"},"dryrun":true}"#,
+                ))
                 .unwrap(),
         )
         .await

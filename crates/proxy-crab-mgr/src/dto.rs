@@ -449,12 +449,25 @@ pub struct LogViewsPayload {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct SessionViewPayload {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub redaction_revision: Option<String>,
     pub session_id: u64,
     pub columns: Vec<Column>,
     pub filter: SessionFilter,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ApplyFilterRequest {
+    pub filter: SessionFilter,
+    #[serde(default)]
+    pub dryrun: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ApplyFilterResult {
+    pub diagnostics: Vec<proxy_crab_mitm::dsl::DslDiagnostic>,
+    pub references: Vec<proxy_crab_mitm::dsl::DslReference>,
+    pub view: Option<SessionViewPayload>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

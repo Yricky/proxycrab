@@ -84,13 +84,17 @@ export type CreateSessionRequest = { name?: string | null, description?: string 
 
 export type DeleteCount = { deleted: number, };
 
+export type ApplyFilterRequest = { filter: SessionFilter, dryrun: boolean, };
+
 export type DslDiagnostic = { message: string, start: number, end: number, };
 
 export type DslReferenceKind = "column" | "filter";
 
 export type DslReference = { kind: DslReferenceKind, id: string, start: number, end: number, };
 
-export type DslValidation = { diagnostics: Array<DslDiagnostic>, references: Array<DslReference>, };
+export type SessionViewPayload = { session_id: number, columns: Array<Column>, filter: SessionFilter, };
+
+export type ApplyFilterResult = { diagnostics: Array<DslDiagnostic>, references: Array<DslReference>, view: SessionViewPayload | null, };
 
 export type ExecuteTemporaryScriptRequest = { content: string, };
 
@@ -161,8 +165,6 @@ export type SessionsPayload = { sessions: Array<SessionMetadata>, active_session
 export type SessionInterceptorItem = { name: string, display_name?: string, enabled: boolean, valid: boolean, };
 
 export type SessionInterceptorsPayload = { session_id: number, request: Array<SessionInterceptorItem>, response: Array<SessionInterceptorItem>, };
-
-export type SessionViewPayload = { redaction_revision?: string, session_id: number, columns: Array<Column>, filter: SessionFilter, };
 
 export type SystemInfo = { version: string, os: string, arch: string, family: string, };
 
@@ -386,9 +388,8 @@ interface ApplicationBackend {
   // capture logs
   getLogIds(request: LogIdsRequest): Promise<LogIdsPayload>;
   getLogViews(request: LogViewsRequest): Promise<LogViewsPayload>;
-  validateFilterRegex(pattern: string): Promise<string | null>;
-  /** Presence enables the professional DSL filter UI. */
-  validateFilterDsl?(input: string): Promise<DslValidation>;
+  /** Validates first; dryrun never mutates or queries logs. Presence enables DSL filtering. */
+  applyFilter?(sessionId: number, request: ApplyFilterRequest): Promise<ApplyFilterResult>;
   getLog(sessionId: number | null, id: number): Promise<LogDetail>;
   replay?(sessionId: number, request: ReplayRequestPayload): Promise<ReplayResult>;
   listAssets(): Promise<AssetMetadata[]>;
@@ -418,7 +419,6 @@ interface ApplicationBackend {
     sessionId: number | null,
     request: ReplaceSessionViewRequest,
   ): Promise<SessionViewPayload>;
-  replaceSessionFilter?(sessionId: number, filter: SessionFilter): Promise<SessionViewPayload>;
 
   // Owner-managed redaction library and identity/share bindings.
   listRedactionScripts?(): Promise<Script[]>;
@@ -511,7 +511,7 @@ export type Backend = Pick<
   | "listArchivedSessions"
   | "getLogIds"
   | "getLogViews"
-  | "validateFilterRegex"
+  | "applyFilter"
   | "getLog"
   | "getInterceptorContent"
   | "getInterceptorSnapshot"

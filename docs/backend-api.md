@@ -302,7 +302,7 @@ browser UI.
 | `/api/proxy/start`, `/api/proxy/stop` | `POST` |
 | `/api/sessions` | `GET` list plus nullable active Session ID, `POST` create |
 | `/api/sessions/{id}` | `PUT` |
-| `/api/sessions/{id}/filter` | `PUT` save only the Session filter |
+| `/api/sessions/{id}/filter` | `PUT` validate/apply `{filter,dryrun}`; save only after successful non-dryrun validation |
 | `/api/sessions/{id}/archive` | `POST` inactive Session archive |
 | `/api/archived-sessions` | `GET` archived metadata |
 | `/api/archived-sessions/{id}/restore` | `POST` restore |
@@ -533,7 +533,7 @@ perform one final explicit-ID evaluation and use its final `matched_ids` members
 Both `LogFilterOption` and saved `FilterOption` support `{ "kind": "dsl" }`, with the source in
 `input`, for example `@code(ext'504') & @method(ext'POST')`. Empty/whitespace-only DSL
 matches all; legacy column/named-Lua filters remain compatible. ID queries stay read-only;
-`PUT /api/sessions/{id}/filter` saves the same DSL object without replacing columns.
+`PUT /api/sessions/{id}/filter` accepts `{filter, dryrun}` and preserves columns.
 
 See [professional-mode UI](filter-dsl.md) and [language reference](../skills/proxycrab/references/filter-dsl.md).
 Unknown builtins, invalid syntax/regexes and missing script references fail validation. Failed
@@ -545,22 +545,31 @@ Compilation/runtime errors and non-Boolean results are false and may be negated;
 fail validation. Column/filter references with the same path remain library-scoped in configuration
 exports, rename handling and deletion cleanup. DSL evaluation respects read-time redaction, including bodies.
 
-Target-private validation uses Tauri `validate_filter_dsl`, browser
-`POST /ui-api/validate-filter-dsl`, or token-protected `POST /share-api/validate-filter-dsl`,
-with `{ "input": "..." }` and a structured `DslValidation` result:
+Validation is part of application: Tauri `apply_filter` takes `{sessionId, request}`;
+HTTP uses `PUT /api/sessions/{id}/filter`, and sharing uses token-protected
+`POST /share-api/apply-filter`. Requests use `{filter:{option,input}, dryrun}`;
+dryrun defaults to false. Standalone DSL/regex validation commands/routes have been removed.
+All modes return `ApplyFilterResult`:
 
 ```json
-{"diagnostics":[{"message":"unknown column script: missing","start":0,"end":7}],"references":[{"kind":"column","id":"missing","start":0,"end":7}]}
+{"diagnostics":[{"message":"unknown column script: missing","start":0,"end":7}],"references":[{"kind":"column","id":"missing","start":0,"end":7}],"view":null}
 ```
 
 Valid input has an empty `diagnostics` array. Ranges use zero-based UTF-16 offsets with an exclusive
 end; references cover custom column/filter IDs (excluding the `#` prefix). Syntax/regex errors and
 missing script identities are checked without executing Lua. References parsed before the first
 syntax error remain available for incomplete drafts. Transport/storage failures still use the error
-envelope. The frontend debounces DSL validation by 500 ms, rejects stale replies, maps diagnostics
-to Monaco markers, and completes names from existing script-list metadata. `ext`/`reg`/`error`
+envelope. `dryrun:true` never executes Lua, scans logs, persists or notifies. Non-dryrun validates
+identically, then saves the Session through management/desktop entry points only if diagnostics
+are empty, returning its view; otherwise `view` is null. The sharing entry point never persists
+and always uses the token's Session, so application
+updates only frontend state/results after successful validation/query. Failed validation/query
+keeps the previous local filter and list. Column regex validation uses the same diagnostics shape.
+The frontend debounces DSL dryrun by 500 ms, rejects stale replies, maps diagnostics to Monaco
+markers, and completes names from existing script-list metadata. Enter cancels a pending timer
+and immediately submits non-dryrun; it never waits for an earlier dryrun. `ext`/`reg`/`error`
 completion is frontend-only; quoted strings and Lua parameters have no completion.
-`Backend.validateFilterDsl` presence gates the UI.
+`Backend.applyFilter` presence gates the UI.
 
 Top-level DSL comparisons support only `@id`, `@created_at`, `@updated_at` with `> >= < <= == !=`.
 Values are exact non-negative u64 decimal integers; time integers are Unix milliseconds. The two
@@ -840,6 +849,11 @@ Backend implements `replay`.
 }
 ```
 
+Session view reads return configuration only: they do not resolve or execute redaction scripts,
+and contain no `redaction_revision`. This also applies to `/share-api/session-view`; normal
+authentication and Session scope checks remain enforced. A missing script does not block these
+configuration reads, while supported capture reads still fail closed.
+
 `PUT /api/session-view?session_id=1` atomically replaces the complete view:
 
 ```json
@@ -860,7 +874,7 @@ reference it. Script names cannot be changed.
 `PUT /api/sessions/1/filter` independently saves only the Session filter and preserves columns:
 
 ```json
-{ "option": { "kind": "column", "column": { "kind": "uri" }, "regex": false }, "input": "/api" }
+{ "filter": { "option": { "kind": "column", "column": { "kind": "uri" }, "regex": false }, "input": "/api" }, "dryrun": false }
 ```
 
 New Sessions default to the fixed built-in method, URI, status-code, and source columns plus an
@@ -1187,7 +1201,7 @@ URI/custom filters, filter debugging, breakpoint details/bodies/summary URLs, by
 It does not sanitize interceptor modification history, script source, tags, system logs or Asset
 raw downloads. Column output is not post-processed; column scripts receive sanitized inputs.
 
-Every read resolves a script version. Missing/failed bound scripts return HTTP 500
+Every supported data read resolves a script version. Missing/failed bound scripts return HTTP 500
 `redaction_failed` with a fixed message; script-controlled errors are not included. Body execution
 is lazy and failures are propagated even if a downstream column/filter catches the body error.
 HTTP read-time redaction skips request and response bodies while capture outcome is `in_progress`,
@@ -1197,10 +1211,12 @@ Body reads use the existing body-unavailable error. Reads after completion resum
 and redaction, including failures for corrupt final bodies or broken scripts. Unbound reads and
 complete WebSocket message redaction are unchanged. No Lua outcome field or per-side completion
 state is added.
-Bound view requests re-render requested rows even when `updated_at` is unchanged. Session-view
-responses include `redaction_revision` when bound; share clients invalidate membership, rows and
-open detail/body views when it changes. Frontend HAR reads resolve policies independently per
-request and replace failed reads with diagnostics; they never retry with original data.
+Bound log-view requests re-render requested rows even when `updated_at` is unchanged. Share
+bootstrap returns top-level `redaction_revision` (the resolved script content hash, or null when
+unbound); SSE carries the same metadata independently of Session configuration. Share clients
+invalidate membership, rows and open detail/body views when it changes. Frontend HAR reads resolve
+policies independently per request and replace failed reads with diagnostics; they never retry
+with original data.
 
 See the Lua reference's **Read-time redaction scripts** section for the three-state context contract.
 

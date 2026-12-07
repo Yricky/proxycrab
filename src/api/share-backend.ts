@@ -32,6 +32,7 @@ interface ApiEnvelope<T> {
 
 export interface ShareBootstrap {
   session_config_download?: boolean;
+  redaction_revision?: string | null;
   session: SessionMetadata;
   view: SessionViewPayload;
   proxy_status: ProxyStatus;
@@ -129,7 +130,7 @@ export function createShareBackend(
       return fetchBodyFromBase(baseUrl, target, side, maxSize, undefined, "/share-api", token);
     },
     subscribeChanges: shareChanges(async (handler) => {
-      let redactionRevision = bootstrap.view.redaction_revision ?? null;
+      let redactionRevision = bootstrap.redaction_revision ?? null;
       const invalidateRedaction = (revision: string | null) => {
         if (revision === redactionRevision) return;
         redactionRevision = revision;
@@ -183,8 +184,7 @@ export function createShareBackend(
     listArchivedSessions: async () => [],
     getLogIds: (value) => call("/share-api/logs/ids", json(value)),
     getLogViews: (value) => call("/share-api/logs/views", json(value)),
-    validateFilterDsl: (input) => call("/share-api/validate-filter-dsl", json({ input })),
-    validateFilterRegex: (pattern) => call("/share-api/validate-filter-regex", json({ pattern })),
+    applyFilter: (_sessionId, request) => call("/share-api/apply-filter", json(request)),
     getWebSocketMessages: (_sessionId, id, side, afterId, limit = 500) =>
       call(
         `/share-api/logs/${id}/websocket/messages?side=${side}&after_id=${afterId}&limit=${limit}`,

@@ -14,7 +14,7 @@ export type Backend = Pick<
   | "listArchivedSessions"
   | "getLogIds"
   | "getLogViews"
-  | "validateFilterRegex"
+  | "applyFilter"
   | "getLog"
   | "getInterceptorContent"
   | "getInterceptorSnapshot"

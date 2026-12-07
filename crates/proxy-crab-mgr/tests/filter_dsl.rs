@@ -54,6 +54,22 @@ impl Fixture {
             limit: None,
         }
     }
+    async fn validate(&self, input: &str) -> ApplyFilterResult {
+        self.manager
+            .apply_filter(
+                self.sid,
+                ApplyFilterRequest {
+                    filter: SessionFilter {
+                        option: Some(FilterOption::Dsl),
+                        input: input.into(),
+                    },
+                    dryrun: true,
+                },
+                true,
+            )
+            .await
+            .unwrap()
+    }
     fn script(&self, name: &str, content: &str) {
         self.runtime
             .workspace()
@@ -70,6 +86,102 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn apply_filter_shares_diagnostics_and_dryrun_never_mutates() {
+    let f = Fixture::new();
+    f.script("business/id", "error('must not execute during validation')");
+    let before = f.runtime.session_view(f.sid).unwrap();
+    let mut changes = f.manager.change_sender().subscribe();
+    for local in [false, true] {
+        for dryrun in [true, false] {
+            for source in ["@uri('unterminated", "@uri(reg'[')", "#missing()"] {
+                let result = f
+                    .manager
+                    .apply_filter(
+                        f.sid,
+                        ApplyFilterRequest {
+                            filter: SessionFilter {
+                                option: Some(FilterOption::Dsl),
+                                input: source.into(),
+                            },
+                            dryrun,
+                        },
+                        !local,
+                    )
+                    .await
+                    .unwrap();
+                assert!(!result.diagnostics.is_empty());
+                assert!(result.view.is_none());
+                assert_eq!(f.runtime.session_view(f.sid).unwrap(), before);
+            }
+        }
+    }
+    for (pattern, valid) in [(r"(?i)^get$", true), (r"^(?!xxx).*$", true), ("(", false)] {
+        let result = f
+            .manager
+            .apply_filter(
+                f.sid,
+                ApplyFilterRequest {
+                    filter: SessionFilter {
+                        option: Some(FilterOption::Column {
+                            column: FilterColumn::Uri,
+                            regex: true,
+                        }),
+                        input: pattern.into(),
+                    },
+                    dryrun: true,
+                },
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.diagnostics.is_empty(), valid);
+        assert!(result.view.is_none());
+    }
+    let filter = SessionFilter {
+        option: Some(FilterOption::Dsl),
+        input: "business/id(error)".into(),
+    };
+    for (dryrun, local) in [(true, false), (true, true), (false, true)] {
+        let result = f
+            .manager
+            .apply_filter(
+                f.sid,
+                ApplyFilterRequest {
+                    filter: filter.clone(),
+                    dryrun,
+                },
+                !local,
+            )
+            .await
+            .unwrap();
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(result.references.len(), 1);
+        assert!(result.view.is_none());
+        assert_eq!(f.runtime.session_view(f.sid).unwrap(), before);
+    }
+    assert!(
+        changes.try_recv().is_err(),
+        "dryrun/local/invalid requests must not notify"
+    );
+    let result = f
+        .manager
+        .apply_filter(
+            f.sid,
+            ApplyFilterRequest {
+                filter: filter.clone(),
+                dryrun: false,
+            },
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(result.diagnostics.is_empty());
+    assert_eq!(result.view.unwrap().filter, filter);
+    assert_eq!(f.runtime.session_view(f.sid).unwrap().filter, filter);
+    assert!(changes.try_recv().is_ok());
+}
+
+#[tokio::test]
 async fn structured_validation_checks_library_scoped_ids_and_partial_drafts() {
     let f = Fixture::new();
     f.script("business/id", "return nil");
@@ -81,9 +193,7 @@ async fn structured_validation_checks_library_scoped_ids_and_partial_drafts() {
         .await
         .unwrap();
     let source = "business/id(error) & #business/id() | missing('x') | #missing()";
-    let result = proxy_crab_mgr::validate_filter_dsl(f.manager.as_ref(), source)
-        .await
-        .unwrap();
+    let result = f.validate(source).await;
     assert_eq!(result.references.len(), 4);
     assert_eq!(result.diagnostics.len(), 2);
     for diagnostic in &result.diagnostics {
@@ -94,9 +204,7 @@ async fn structured_validation_checks_library_scoped_ids_and_partial_drafts() {
             .collect::<Vec<_>>();
         assert_eq!(String::from_utf16(&marked).unwrap(), "missing");
     }
-    let result = proxy_crab_mgr::validate_filter_dsl(f.manager.as_ref(), "#business/id(")
-        .await
-        .unwrap();
+    let result = f.validate("#business/id(").await;
     assert_eq!(result.references.len(), 1);
     assert_eq!(result.diagnostics.len(), 1);
     assert!(result.diagnostics[0].message.contains("quoted string"));
@@ -138,13 +246,7 @@ async fn numeric_fields_use_raw_capture_values_and_keep_api_shapes() {
             expected,
             "{source}"
         );
-        assert!(
-            proxy_crab_mgr::validate_filter_dsl(f.manager.as_ref(), &source)
-                .await
-                .unwrap()
-                .diagnostics
-                .is_empty()
-        );
+        assert!(f.validate(&source).await.diagnostics.is_empty());
     }
     let filter = SessionFilter {
         option: Some(FilterOption::Dsl),

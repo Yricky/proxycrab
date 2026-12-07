@@ -46,16 +46,6 @@ struct CreateKey {
     name: String,
 }
 
-#[derive(Deserialize)]
-struct RegexRequest {
-    pattern: String,
-}
-
-#[derive(Deserialize)]
-struct DslRequest {
-    input: String,
-}
-
 pub fn router(
     manager: Arc<dyn ProxyCrabManager>,
     workspace: String,
@@ -71,8 +61,6 @@ pub fn router(
     let protected = Router::new()
         .route("/ui-api/bootstrap", get(bootstrap))
         .route("/ui-api/changes", get(changes))
-        .route("/ui-api/validate-filter-regex", post(validate_filter_regex))
-        .route("/ui-api/validate-filter-dsl", post(validate_filter_dsl))
         .route(
             "/ui-api/agents-presets",
             get(agents_presets).post(create_agents_preset),
@@ -159,21 +147,6 @@ async fn changes(
         cancellation
             .map(|Extension(token)| token)
             .unwrap_or_default(),
-    )
-}
-
-async fn validate_filter_dsl(
-    State(state): State<Arc<UiState>>,
-    Json(request): Json<DslRequest>,
-) -> Response {
-    result(proxy_crab_mgr::validate_filter_dsl(state.manager.as_ref(), &request.input).await)
-}
-
-async fn validate_filter_regex(Json(request): Json<RegexRequest>) -> Response {
-    success(
-        fancy_regex::Regex::new(&request.pattern)
-            .err()
-            .map(|error| error.to_string()),
     )
 }
 
@@ -350,13 +323,27 @@ mod tests {
         )
         .unwrap();
         let manager = proxy_crab_mgr::MitmManager::new(runtime);
+        let session_id = manager.create_session(Default::default()).await.unwrap().id;
         for (input, valid) in [
             ("@uri(reg'(?i)abc')", true),
             ("@uri('x' | reg'[')", false),
             ("", true),
         ] {
-            let response =
-                result(proxy_crab_mgr::validate_filter_dsl(manager.as_ref(), input).await);
+            let response = result(
+                manager
+                    .apply_filter(
+                        session_id,
+                        proxy_crab_mgr::dto::ApplyFilterRequest {
+                            filter: proxy_crab_mitm::model::SessionFilter {
+                                option: Some(proxy_crab_mitm::model::FilterOption::Dsl),
+                                input: input.into(),
+                            },
+                            dryrun: true,
+                        },
+                        true,
+                    )
+                    .await,
+            );
             assert_eq!(response.status(), StatusCode::OK);
             let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -365,23 +352,6 @@ mod tests {
                 valid
             );
             assert!(body["data"]["references"].is_array());
-        }
-    }
-
-    #[tokio::test]
-    async fn filter_regex_validation_supports_lookaround() {
-        for (pattern, valid) in [(r"(?i)^get$", true), (r"^(?!xxx).*$", true), ("(", false)] {
-            let response = validate_filter_regex(Json(RegexRequest {
-                pattern: pattern.into(),
-            }))
-            .await;
-            assert_eq!(response.status(), StatusCode::OK);
-            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(body["data"].is_null(), valid, "{pattern}");
-            if !valid {
-                assert!(body["data"].is_string());
-            }
         }
     }
 }

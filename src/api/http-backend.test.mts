@@ -40,8 +40,8 @@ test("certificate reads public PEM from the backend without management credentia
   await expect(backend.getCertificate()).rejects.toMatchObject({ code: "network_error" });
 });
 
-test("DSL validation uses the private UI helper and preserves multiline input", async () => {
-  const validation = { diagnostics: [], references: [] };
+test("filter dryrun uses the application endpoint and preserves multiline input", async () => {
+  const validation = { diagnostics: [], references: [], view: null };
   const fetchMock = vi.fn().mockResolvedValue(Response.json({ ok: true, data: validation }));
   vi.stubGlobal("fetch", fetchMock);
   const backend = createHttpBackend("http://backend:18089", "test-key", {
@@ -50,10 +50,12 @@ test("DSL validation uses the private UI helper and preserves multiline input", 
     http_service: { running: true, host: "0.0.0.0", port: 18089, error: null },
   });
   const input = "@uri('first')\n | @uri('second')";
-  expect(await backend.validateFilterDsl!(input)).toEqual(validation);
+  const request = { filter: { option: { kind: "dsl" as const }, input }, dryrun: true };
+  expect(await backend.applyFilter!(3, request)).toEqual(validation);
   const [url, init] = fetchMock.mock.calls[0];
-  expect(url.pathname).toBe("/ui-api/validate-filter-dsl");
-  expect(JSON.parse(init.body)).toEqual({ input });
+  expect(url.pathname).toBe("/api/sessions/3/filter");
+  expect(init.method).toBe("PUT");
+  expect(JSON.parse(init.body)).toEqual(request);
 });
 
 test("inline Lua is sent through the existing log IDs JSON request", async () => {

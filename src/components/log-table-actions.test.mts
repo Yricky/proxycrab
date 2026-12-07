@@ -12,7 +12,7 @@ const { backend, reportError, openContextMenu, openCellPopup, appStore } = vi.ho
     getSessionView: vi.fn(),
     replaceSessionView: vi.fn() as ReturnType<typeof vi.fn> | undefined,
     listColumnScripts: vi.fn(),
-    validateFilterDsl: vi.fn() as ReturnType<typeof vi.fn> | undefined,
+    applyFilter: vi.fn() as ReturnType<typeof vi.fn> | undefined,
     subscribeChanges: vi.fn(),
   },
   reportError: vi.fn(),
@@ -50,7 +50,7 @@ beforeEach(() => {
     return { columns: saved };
   });
   backend.listColumnScripts.mockResolvedValue([]);
-  backend.validateFilterDsl = vi.fn();
+  backend.applyFilter = vi.fn();
   logs = reactive({
     sessionId: 7,
     columns: [...saved],
@@ -183,8 +183,8 @@ test.each(["method", "uri", "code", "source", "stage", "script"] as const)(
       `!${exact}`,
       `(${logs.appliedFilter.input}) & ${exact}`,
       `(${logs.appliedFilter.input}) & !${exact}`,
-      `(${logs.appliedFilter.input}) | ${exact}`,
-      `(${logs.appliedFilter.input}) | !${exact}`,
+      `${logs.appliedFilter.input} | ${exact}`,
+      `${logs.appliedFilter.input} | !${exact}`,
     ];
     item.children!.forEach((child, index) => {
       child.action!();
@@ -213,10 +213,10 @@ test.each(["id", "created_at", "updated_at"] as const)(
     const conditions = [
       higher,
       lower,
-      `(${logs.appliedFilter.input}) & ${higher}`,
-      `(${logs.appliedFilter.input}) & ${lower}`,
-      `(${logs.appliedFilter.input}) | ${higher}`,
-      `(${logs.appliedFilter.input}) | ${lower}`,
+      `${logs.appliedFilter.input} & ${higher}`,
+      `${logs.appliedFilter.input} & ${lower}`,
+      `${logs.appliedFilter.input} | ${higher}`,
+      `${logs.appliedFilter.input} | ${lower}`,
     ];
     item.children!.forEach((child, index) => {
       child.action!();
@@ -264,7 +264,7 @@ test.each([
       const condition = `${exclude ? "!" : ""}${atom}`;
       expect(logs.applyFilter).toHaveBeenLastCalledWith({
         option: { kind: "dsl" },
-        input: expression ? `(${expression}) ${op} ${condition}` : condition,
+        input: expression ? `${expression} ${op} ${condition}` : condition,
       });
     }
   },
@@ -281,10 +281,10 @@ test("cellMenu keeps local DSL filtering on readonly shares", async () => {
 });
 
 test("missing DSL API hides filtering and switching Sessions invalidates an open filter menu", async () => {
-  backend.validateFilterDsl = undefined;
+  backend.applyFilter = undefined;
   await mount();
   expect(filterMenu(1, "/a")).toBeUndefined();
-  backend.validateFilterDsl = vi.fn();
+  backend.applyFilter = vi.fn();
   const item = filterMenu(1, "/a")!;
   logs.sessionId = 8;
   item.children![0]!.action!();

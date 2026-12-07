@@ -16,7 +16,9 @@ filter options remain supported.
 
 Send this to `POST /api/logs/ids`, or `/share-api/logs/ids` with the supplied share token.
 Queries are read-only and never combine with or update the Session's saved filter. Save only when
-explicitly requested, using `PUT /api/sessions/{id}/filter` with the `filter` object above. Existing
+explicitly requested, using `PUT /api/sessions/{id}/filter` with `{filter: <object above>, dryrun:false}`.
+Use `filter-apply.mjs --session-id 3 --dsl EXPRESSION` for explicit application, adding `--dryrun`
+for validation only. Existing
 `column` and named `script` options remain supported. `script_content` remains query-only Lua.
 
 The helper accepts `log-query.mjs --dsl EXPRESSION`; do not combine it with other selectors,
@@ -87,26 +89,38 @@ applied filter using AND/OR. Text cells produce `column(ext'value')` or `!column
 including Code and custom columns whose values look numeric. Only ID/created_at/updated_at use
 `>=` / `<=`, labelled ≥ this value / ≤ this value; times use raw row milliseconds, not formatted
 second-resolution text. Click applies a DSL filter immediately. Existing column/named-Lua filters
-are converted before combination and parenthesized; no applied condition means applying only the
+are converted before combination. Add parentheses only when appending AND to a condition with
+an OR at query depth zero; appending OR or combining an already grouped condition adds none.
+Ignore operators inside quoted strings, regexes, Lua arguments and column-content conditions.
+No applied condition means applying only the
 new condition. Unsaved editor drafts do not participate. Shared visitors filter locally. The entry
-requires the DSL validation capability and time operations require loaded raw metadata.
+requires the application capability and time operations require loaded raw metadata.
 
 ## Structured editor validation
 
-Trusted desktop/browser `validateFilterDsl(input)` and token-protected
-`POST /share-api/validate-filter-dsl` return:
+Use the same application API for validation and application: desktop `apply_filter` with
+`{sessionId, request}`, browser/management `PUT /api/sessions/{id}/filter`, or token-protected
+`POST /share-api/apply-filter`. The request is `{filter:{option,input}, dryrun}`; dryrun defaults to false. There are no standalone DSL or regex validation endpoints. Both modes return:
 
 ```json
-{"diagnostics":[],"references":[{"kind":"filter","id":"business/check","start":1,"end":15}]}
+{"diagnostics":[],"references":[{"kind":"filter","id":"business/check","start":1,"end":15}],"view":null}
 ```
 
 `diagnostics` entries contain `message`, `start`, `end`; references contain `kind` (`column` or
 `filter`), `id`, `start`, `end`. Ranges are zero-based UTF-16 offsets with an exclusive end, not byte
 offsets. ID ranges exclude `#`. Valid input has no diagnostics; syntax/regex and missing-script
 errors have ranges for editor underlines. References parsed before a syntax failure are retained.
-Validation never executes Lua. The existing ID-query error envelope remains unchanged.
+Validation never executes Lua or scans logs. `dryrun:true` never persists or emits change events.
+Non-dryrun saves only after validation passes and returns the saved Session view in `view`.
+The sharing entry point never persists and returns `view:null`; the frontend updates its local
+filter/results only after successful validation/query. Persistence is chosen by the server entry
+point, not a request field. Sharing always uses the token's Session.
+Invalid DSL/regexes/missing scripts return diagnostics with `view:null`, keeping previous filters
+and results; operational errors use the normal error envelope. ID-query errors stay unchanged.
 
-The frontend debounces validation by 500 ms and ignores stale replies. Name completion reuses the
+The frontend debounces dryrun by 500 ms and ignores stale replies. Enter cancels a pending timer
+and immediately submits non-dryrun, without waiting for an earlier dryrun or requiring a second Enter.
+Name completion reuses the
 existing column/filter metadata lists; `ext`/`reg`/`error` completion is local to column conditions,
 and `timestamp` is offered on the RHS of time comparisons.
 Neither strings nor Lua parameter contents are completed. Enter accepts an open completion menu;

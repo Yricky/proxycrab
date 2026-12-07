@@ -25,7 +25,7 @@ use axum::{
 };
 use bytes::Bytes;
 use futures::{StreamExt, stream};
-use proxy_crab_mitm::model::{InterceptorKind, InterceptorScriptContent, SessionFilter};
+use proxy_crab_mitm::model::{InterceptorKind, InterceptorScriptContent};
 use proxy_crab_mitm::storage::{BodySide, BodySource, BodySourceData};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -1079,7 +1079,7 @@ async fn execute_breakpoint_script(
 }
 
 async fn session_view(
-    ReadManager(manager): ReadManager,
+    State(manager): State<ManagerState>,
     ApiQuery(query): ApiQuery<SessionQuery>,
 ) -> ApiResult {
     success(manager.session_view(query.session_id).await?)
@@ -1100,9 +1100,9 @@ async fn replace_session_view(
 async fn replace_session_filter(
     State(manager): State<ManagerState>,
     ApiPath(id): ApiPath<u64>,
-    ApiJson(filter): ApiJson<SessionFilter>,
+    ApiJson(request): ApiJson<crate::dto::ApplyFilterRequest>,
 ) -> ApiResult {
-    success(manager.replace_session_filter(id, filter).await?)
+    success(manager.apply_filter(id, request, true).await?)
 }
 
 async fn session_interceptors(
@@ -1802,6 +1802,43 @@ mod tests {
             })
         }
     }
+    #[tokio::test]
+    async fn session_view_reads_configuration_without_resolving_redaction() {
+        let dir = tempdir().unwrap();
+        let runtime = ProxyCrab::open(dir.path(), Arc::new(LogBuffer::default())).unwrap();
+        let session = runtime.create_session(NewSession::default()).unwrap();
+        let manager = MitmManager::new(runtime);
+        let filter = proxy_crab_mitm::model::SessionFilter {
+            option: Some(proxy_crab_mitm::model::FilterOption::Dsl),
+            input: "@uri('secret config')".into(),
+        };
+        manager
+            .replace_session_filter(session.id, filter)
+            .await
+            .unwrap();
+        let expected =
+            serde_json::to_value(manager.session_view(Some(session.id)).await.unwrap()).unwrap();
+        let app = router(manager, Arc::new(BoundReads));
+        for auth in [None, Some("Bearer test-key")] {
+            let mut request =
+                Request::builder().uri(format!("/api/session-view?session_id={}", session.id));
+            if let Some(auth) = auth {
+                request = request.header("authorization", auth);
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), axum::http::StatusCode::OK);
+            let payload: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                    .unwrap();
+            assert_eq!(payload["data"], expected);
+            assert!(payload["data"].get("redaction_revision").is_none());
+        }
+    }
+
     #[tokio::test]
     async fn redaction_management_reads_use_local_or_bearer_binding() {
         let dir = tempdir().unwrap();
@@ -3460,7 +3497,7 @@ mod tests {
                     .method("PUT")
                     .uri(format!("/api/sessions/{}/filter", session.id))
                     .header("content-type", "application/json")
-                    .body(Body::from(filter_body))
+                    .body(Body::from(format!(r#"{{"filter":{filter_body}}}"#)))
                     .unwrap(),
             )
             .await
@@ -3676,7 +3713,11 @@ mod tests {
             ("GET", "/api/sessions", ""),
             ("GET", "/api/breakpoints", ""),
             ("PUT", "/api/session-view", r#"{"columns":[]}"#),
-            ("PUT", filter_uri.as_str(), r#"{"option":null,"input":""}"#),
+            (
+                "PUT",
+                filter_uri.as_str(),
+                r#"{"filter":{"option":null,"input":""}}"#,
+            ),
             ("GET", "/api/session-interceptors", ""),
             (
                 "PUT",

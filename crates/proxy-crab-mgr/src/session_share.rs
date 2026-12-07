@@ -123,6 +123,7 @@ pub struct SessionSharesPayload {
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionShareBootstrap {
     pub session_config_download: bool,
+    pub redaction_revision: Option<String>,
     pub session: proxy_crab_mitm::model::SessionMetadata,
     pub view: SessionViewPayload,
     pub proxy_status: SharedProxyStatus,
@@ -712,11 +713,7 @@ pub fn router(manager: Arc<dyn ProxyCrabManager>, shares: Arc<SessionShareServic
         )
         .route("/share-api/column-scripts", get(column_scripts))
         .route("/share-api/filter-scripts", get(filter_scripts))
-        .route(
-            "/share-api/validate-filter-regex",
-            post(validate_filter_regex),
-        )
-        .route("/share-api/validate-filter-dsl", post(validate_filter_dsl))
+        .route("/share-api/apply-filter", post(apply_filter))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             authorize_share,
@@ -819,6 +816,7 @@ async fn bootstrap(
     )?;
     success(SessionShareBootstrap {
         session_config_download: scope.session_config_share.is_some(),
+        redaction_revision: manager.redaction_revision(),
         session,
         view,
         proxy_status: scope_proxy_status(proxy_status, scope.session_id),
@@ -978,11 +976,10 @@ impl ShareChanges {
         let reader = self
             .state
             .manager
-            .reader(scope.redaction_script.as_deref(), "/share-api/session-view")?;
-        let view = reader.session_view(Some(scope.session_id)).await?;
+            .reader(scope.redaction_script.as_deref(), "/share-api/changes")?;
         let metadata = (
             scope.session_config_share.is_some(),
-            view.redaction_revision,
+            reader.redaction_revision(),
         );
         if self.redaction_failed {
             change.resources.push(HttpApiResource::All);
@@ -1001,10 +998,7 @@ async fn session_view(
     State(state): State<Arc<ShareState>>,
     Extension(scope): Extension<ShareScope>,
 ) -> Result<Json<serde_json::Value>, ShareApiError> {
-    let manager = state
-        .manager
-        .reader(scope.redaction_script.as_deref(), "/share-api/session-view")?;
-    success(manager.session_view(Some(scope.session_id)).await?)
+    success(state.manager.session_view(Some(scope.session_id)).await?)
 }
 
 async fn session_interceptors(
@@ -1222,30 +1216,17 @@ fn script_metadata(script: &Script) -> serde_json::Value {
     json!({ "name": script.name, "content": "", "display_name": display_name })
 }
 
-#[derive(Deserialize)]
-struct DslRequest {
-    input: String,
-}
-
-async fn validate_filter_dsl(
+async fn apply_filter(
     State(state): State<Arc<ShareState>>,
-    Json(request): Json<DslRequest>,
+    Extension(scope): Extension<ShareScope>,
+    Json(request): Json<crate::dto::ApplyFilterRequest>,
 ) -> Result<Json<serde_json::Value>, ShareApiError> {
-    success(crate::validate_filter_dsl(state.manager.as_ref(), &request.input).await?)
-}
-
-#[derive(Deserialize)]
-struct RegexRequest {
-    pattern: String,
-}
-
-async fn validate_filter_regex(
-    Json(request): Json<RegexRequest>,
-) -> Result<Json<serde_json::Value>, ShareApiError> {
+    // Persistence is fixed by this entry point, never chosen by the caller.
     success(
-        fancy_regex::Regex::new(&request.pattern)
-            .err()
-            .map(|error| error.to_string()),
+        state
+            .manager
+            .apply_filter(scope.session_id, request, false)
+            .await?,
     )
 }
 
@@ -1482,7 +1463,32 @@ mod tests {
             .unwrap()
             .token
             .unwrap();
-        let response = router(manager.clone(), shares)
+        let app = router(manager.clone(), shares);
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/share-api/bootstrap?token={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bootstrap: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(
+            bootstrap["data"]["redaction_revision"],
+            proxy_crab_mitm::model::script_content_hash("return {}")
+        );
+        assert!(
+            bootstrap["data"]["view"]
+                .get("redaction_revision")
+                .is_none()
+        );
+        let response = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri(format!("/share-api/changes?token={token}"))
@@ -1501,6 +1507,41 @@ mod tests {
         let (event, error) = next_sse(&mut body).await;
         assert_eq!(event, "error");
         assert_eq!(error["code"], "redaction_failed");
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/share-api/session-view?token={token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let view: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(view["data"]["session_id"], session.id);
+        assert!(view["data"].get("redaction_revision").is_none());
+        for (method, path) in [("GET", "bootstrap"), ("POST", "logs/ids")] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(format!("/share-api/{path}?token={token}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from("{}"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+            let payload: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                    .unwrap();
+            assert_eq!(payload["error"]["code"], "redaction_failed");
+        }
         manager
             .create_redaction_script(ScriptRequest {
                 name: "mask".into(),
@@ -1530,15 +1571,32 @@ mod tests {
             manager: crate::MitmManager::new(runtime),
             shares: SessionShareService::new(),
         });
+        let session_id = state
+            .manager
+            .create_session(Default::default())
+            .await
+            .unwrap()
+            .id;
         for (input, valid) in [
             ("@uri(reg'(?i)abc')", true),
             ("@uri('x' | reg'[')", false),
             ("", true),
         ] {
-            let Json(body) = validate_filter_dsl(
+            let Json(body) = apply_filter(
                 State(state.clone()),
-                Json(DslRequest {
-                    input: input.into(),
+                Extension(ShareScope {
+                    session_id,
+                    redaction_script: None,
+                    redaction_identity: None,
+                    session_pages: vec![],
+                    session_config_share: None,
+                }),
+                Json(crate::dto::ApplyFilterRequest {
+                    filter: proxy_crab_mitm::model::SessionFilter {
+                        option: Some(proxy_crab_mitm::model::FilterOption::Dsl),
+                        input: input.into(),
+                    },
+                    dryrun: false,
                 }),
             )
             .await
@@ -1549,22 +1607,17 @@ mod tests {
                 valid
             );
             assert!(body["data"]["references"].is_array());
-        }
-    }
-
-    #[tokio::test]
-    async fn filter_regex_validation_supports_lookaround() {
-        for (pattern, valid) in [(r"(?i)^get$", true), (r"^(?!xxx).*$", true), ("(", false)] {
-            let Json(body) = validate_filter_regex(Json(RegexRequest {
-                pattern: pattern.into(),
-            }))
-            .await
-            .map_err(|error| error.0)
-            .unwrap();
-            assert_eq!(body["data"].is_null(), valid, "{pattern}");
-            if !valid {
-                assert!(body["data"].is_string());
-            }
+            assert!(body["data"]["view"].is_null());
+            assert!(
+                state
+                    .manager
+                    .session_view(Some(session_id))
+                    .await
+                    .unwrap()
+                    .filter
+                    .option
+                    .is_none()
+            );
         }
     }
 

@@ -2,4 +2,4 @@
 import type { Column } from "./Column";
 import type { SessionFilter } from "./SessionFilter";
 
-export type SessionViewPayload = { redaction_revision?: string, session_id: number, columns: Array<Column>, filter: SessionFilter, };
+export type SessionViewPayload = { session_id: number, columns: Array<Column>, filter: SessionFilter, };

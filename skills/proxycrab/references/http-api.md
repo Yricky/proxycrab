@@ -486,8 +486,8 @@ query parameters are present). JSON success responses use `{"ok":true,"data":…
 
 | Method and path | Input and result |
 | --- | --- |
-| `GET /share-api/bootstrap` | Returns `{session, view, proxy_status, api_port}` for the shared Session. |
-| `GET /share-api/session-view` | Returns the shared Session view, including columns, saved filter, and optional `redaction_revision`. |
+| `GET /share-api/bootstrap` | Returns `{session, view, proxy_status, api_port, session_config_download, redaction_revision}` for the shared Session. The top-level `redaction_revision` is the resolved script content hash or null when unbound. |
+| `GET /share-api/session-view` | Returns configuration only: `{session_id,columns,filter}`, without resolving redaction scripts or returning a revision. |
 | `GET /share-api/session-interceptors` | Returns `{session_id,request,response}` for the Token's Session, ignoring a supplied `session_id`. Ordered items contain only `{name,display_name?,enabled,valid}`; no library source. GET only; no write methods. |
 | `GET /share-api/proxy/status` | Returns scoped proxy status; use `running.active_netlog` for current activity. Other Sessions and global bypass counts are excluded. |
 | `GET /share-api/changes` | SSE (`text/event-stream`). JSON data frames contain `{resources,session_id,session_config_download,redaction_revision}`. Each connection and broadcast overflow emits `all`; reconnect and re-read state without a cursor. Proxy changes are scoped to this Session. Named `error` frames carry `{code,message}`; revoked/unavailable shares close the stream. |
@@ -501,8 +501,7 @@ query parameters are present). JSON success responses use `{"ok":true,"data":…
 | `GET /share-api/logs/{id}/interceptors/{execution_id}/snapshot` | Same interceptor-entry snapshot JSON as the management equivalent. Use an execution ID from log detail. |
 | `GET /share-api/column-scripts` | Script metadata array `{name, display_name, content:"", revision}`; `revision` is the source SHA-256 and changes on source-only edits. Library source is not exposed. |
 | `GET /share-api/filter-scripts` | Filter metadata array `{name, display_name, content:""}`; library source is not exposed. |
-| `POST /share-api/validate-filter-dsl` | `{"input":"…"}`; data is `{diagnostics:[{message,start,end}],references:[{kind,id,start,end}]}`. Empty diagnostics means valid syntax/regexes and existing script IDs. Ranges are zero-based UTF-16 offsets with exclusive ends; partial references survive syntax errors. No Lua execution. |
-| `POST /share-api/validate-filter-regex` | `{"pattern":"…"}`; data is `null` for a valid Rust `fancy-regex` pattern (including lookaround), otherwise a validation error string. |
+| `POST /share-api/apply-filter` | `{filter:{option,input},dryrun}`; dryrun defaults false. Returns `{diagnostics:[{message,start,end}],references:[{kind,id,start,end}],view:null}` for DSL or column regex validation. Ranges are zero-based UTF-16 offsets with exclusive ends; partial references survive syntax errors. No Lua execution or log scanning. The server entry point never persists and always uses the token's Session; neither mode persists. Non-dryrun callers update their local filter/results only on success. |
 
 The SSE stream sends keepalive comments every 15 seconds and revalidates share access on events
 and at that interval. Stop reconnecting on `invalid_share_token` or `share_session_unavailable`;
@@ -943,6 +942,10 @@ upstream exchange to finish.
 
 ### `GET /api/session-view?session_id=3`
 
+Returns configuration only, without resolving or executing redaction scripts. Missing scripts do
+not block this read; authentication, permissions and Session scope checks remain enforced. The
+same boundary applies to `/share-api/session-view`. Neither response contains a policy revision.
+
 ```json
 {
   "session_id": 3,
@@ -992,8 +995,17 @@ script removes matching table columns and resets filters that reference it.
 Saves only the Session filter and preserves its columns:
 
 ```json
-{ "option": { "kind": "column", "column": { "kind": "uri" }, "regex": false }, "input": "/api" }
+{ "filter": { "option": { "kind": "column", "column": { "kind": "uri" }, "regex": false }, "input": "/api" }, "dryrun": false }
 ```
+
+`dryrun` defaults to false. Both dryrun and application return
+`{diagnostics,references,view}`; diagnostics are structured UTF-16 ranges (see the DSL reference).
+An invalid filter never persists. Dryrun performs validation only, without Lua execution, log
+scanning or change events. Non-dryrun validates first and then saves only if valid,
+returning the updated Session view; otherwise `view` is null. The sharing application entry point
+never saves, and request bodies have no local/persistence field. Operational failures retain the
+normal error envelope. Standalone DSL/regex validation endpoints are removed.
+Use `filter-apply.mjs --session-id 3 --uri /api --dryrun` to validate without saving.
 
 ## Column, filter, and routing scripts
 
@@ -1481,7 +1493,7 @@ URI/custom filters, filter debugging, breakpoint details/bodies/summary URLs, by
 It does not sanitize interceptor modification history, script source, tags, system logs or Asset
 raw downloads. Column output is not post-processed; column scripts receive sanitized inputs.
 
-Every read resolves a script version. Missing/failed bound scripts return HTTP 500
+Every supported data read resolves a script version. Missing/failed bound scripts return HTTP 500
 `redaction_failed` with a fixed message; script-controlled errors are not included. Body execution
 is lazy and failures are propagated even if a downstream column/filter catches the body error.
 For HTTP captures with `outcome: "in_progress"`, redaction skips both bodies entirely (including
@@ -1489,10 +1501,10 @@ snapshot/breakpoint reads), while URI and header policies still execute. Detail 
 standalone Body reads retain their existing body-unavailable error. Later reads after completion
 load and redact bodies normally; final decoding errors and Lua failures still refuse the read.
 This does not change unbound reads or complete WebSocket message policies.
-Bound view requests re-render requested rows even when `updated_at` is unchanged. Session-view
-responses include `redaction_revision` when bound; invalidate cached membership, rows and details
-when it changes. Separate requests may resolve different policy versions; never retry failed reads
-with original data.
+Bound log-view requests re-render requested rows even when `updated_at` is unchanged. Share
+bootstrap returns top-level `redaction_revision`; SSE carries the same metadata independently of
+Session configuration. Invalidate cached membership, rows and details when it changes. Separate
+requests may resolve different policy versions; never retry failed reads with original data.
 
 See the Lua reference's **Read-time redaction scripts** section for the three-state context contract.
 

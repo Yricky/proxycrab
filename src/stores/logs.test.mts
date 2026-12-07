@@ -10,7 +10,8 @@ import type { LogViewsPayload } from "../api/generated/LogViewsPayload";
 
 const backend = vi.hoisted(() => ({
   subscribeChanges: vi.fn(),
-  replaceSessionFilter: undefined as ReturnType<typeof vi.fn> | undefined,
+  applyFilter: vi.fn(),
+  replaceSessionView: undefined as ReturnType<typeof vi.fn> | undefined,
   getSessionView: vi.fn(),
   getLogIds: vi.fn(),
   getLogViews: vi.fn(),
@@ -51,7 +52,8 @@ async function flush(): Promise<void> {
 
 beforeEach(async () => {
   vi.resetAllMocks();
-  backend.replaceSessionFilter = undefined;
+  backend.replaceSessionView = undefined;
+  backend.applyFilter.mockResolvedValue({ diagnostics: [], references: [], view: null });
   vi.useFakeTimers();
   vi.stubGlobal("window", Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
   backend.subscribeChanges.mockImplementation(async (handler) => {
@@ -148,23 +150,48 @@ const script: Column = { kind: "script", script_name: "status", width: 100 };
 test.each([true, false])(
   "applyFilter updates results and persists only with a write API (persist=%s)",
   async (persist) => {
-    if (persist) backend.replaceSessionFilter = vi.fn(async () => undefined);
+    if (persist) backend.replaceSessionView = vi.fn();
     const filter = {
       option: { kind: "column" as const, column: { kind: "uri" as const }, regex: false },
       input: "/a.*[x]",
     };
     logs.ids = [2, 1];
     backend.getLogIds.mockResolvedValue({ matched_ids: [2], in_progress_ids: [] });
-    expect(await logs.applyFilter(filter)).toBe(true);
+    expect(await logs.applyFilter(filter)).toEqual({ diagnostics: [], references: [], view: null });
     expect(logs.appliedFilter).toEqual(filter);
     expect(logs.sortedIds).toEqual([2]);
     expect(backend.getLogIds).toHaveBeenCalledWith(
       expect.objectContaining({ session_id: 7, filter }),
     );
-    if (persist) expect(backend.replaceSessionFilter).toHaveBeenCalledExactlyOnceWith(7, filter);
-    else expect(backend.replaceSessionFilter).toBeUndefined();
+    expect(backend.applyFilter).toHaveBeenCalledExactlyOnceWith(7, { filter, dryrun: false });
   },
 );
+
+test.each([true, false])("dryrun and invalid apply preserve the current filter and IDs (dryrun=%s)", async dryrun => {
+  const previous = { option: null, input: "" };
+  logs.appliedFilter = previous;
+  logs.ids = [2, 1];
+  backend.getLogIds.mockClear();
+  const result = { diagnostics: [{ message: "invalid DSL", start: 0, end: 4 }], references: [], view: null };
+  backend.applyFilter.mockResolvedValue(result);
+  expect(await logs.applyFilter({ option: { kind: "dsl" }, input: "bad(" }, dryrun)).toEqual(result);
+  expect(logs.appliedFilter).toEqual(previous);
+  expect(logs.ids).toEqual([2, 1]);
+  expect(backend.getLogIds).not.toHaveBeenCalled();
+});
+
+test("valid dryrun does not query logs; failed local queries preserve the current results", async () => {
+  logs.ids = [2, 1];
+  const previous = JSON.parse(JSON.stringify(logs.appliedFilter));
+  const filter = { option: { kind: "dsl" as const }, input: "@id > 20" };
+  backend.getLogIds.mockClear();
+  await logs.applyFilter(filter, true);
+  expect(backend.getLogIds).not.toHaveBeenCalled();
+  backend.getLogIds.mockRejectedValue(new Error("network"));
+  expect(await logs.applyFilter(filter)).toBeNull();
+  expect(logs.appliedFilter).toEqual(previous);
+  expect(logs.ids).toEqual([2, 1]);
+});
 
 test("duplicate builtin and script columns share request evaluation and cached value/error records", async () => {
   const columns = [uri, script, { ...uri, width: 200 }, { ...script, width: 150 }];

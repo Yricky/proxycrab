@@ -6,7 +6,7 @@ import type { Script } from "../api/types";
 import type { LogsStore } from "../stores/logs";
 import { resourceKinds, useBackendChanges } from "../utils/api-changes";
 import { columnKey } from "../utils/column-key";
-import { dslString, toDslFilter } from "../utils/filter-dsl";
+import { appendDslCondition, dslString, toDslFilter } from "../utils/filter-dsl";
 import { scriptLabel, scriptTitle } from "../utils/script-label";
 import { copyText as writeClipboardText } from "../utils/clipboard";
 import { buildSessionShareLinks } from "../utils/session-share";
@@ -338,7 +338,7 @@ export function useLogTableActions(backend: Backend, logs: LogsStore) {
           : column
             ? `@${column.kind}`
             : null;
-      if (backend.validateFilterDsl && id && (!numericId || numericValue !== undefined)) {
+      if (backend.applyFilter && id && (!numericId || numericValue !== undefined)) {
         const sessionId = logs.sessionId;
         const match = numericId ? `${id} >= ${numericValue}` : `${id}(ext${dslString(ctx.value)})`;
         const exclude = numericId ? `${id} <= ${numericValue}` : `!${match}`;
@@ -350,7 +350,7 @@ export function useLogTableActions(backend: Backend, logs: LogsStore) {
               : toDslFilter(logs.appliedFilter).input;
           void logs.applyFilter({
             option: { kind: "dsl" },
-            input: operator && current.trim() ? `(${current}) ${operator} ${condition}` : condition,
+            input: appendDslCondition(current, condition, operator),
           });
         };
         items.push({

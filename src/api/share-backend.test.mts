@@ -8,8 +8,8 @@ const bootstrap: ShareBootstrap = {
     session_id: 1,
     columns: [],
     filter: { option: null, input: "" },
-    redaction_revision: "v1",
   },
+  redaction_revision: "v1",
   proxy_status: { status: "stopped" },
   api_port: 18089,
 };
@@ -55,25 +55,25 @@ function subscription() {
 }
 
 test("shared DSL validation and queries use exactly one share token and retain source", async () => {
-  const validation = { diagnostics: [], references: [] };
+  const validation = { diagnostics: [], references: [], view: null };
   const fetchMock = vi
     .fn()
     .mockImplementation(async () => Response.json({ ok: true, data: validation }));
   vi.stubGlobal("fetch", fetchMock);
   const backend = createShareBackend("http://localhost", "share secret", bootstrap);
   const input = "@uri('first')\n | @uri('second')";
-  expect(await backend.validateFilterDsl!(input)).toEqual(validation);
+  expect(await backend.applyFilter!(1, { filter: { option: { kind: "dsl" }, input }, dryrun: true })).toEqual(validation);
   const request = { filter: { option: { kind: "dsl" as const }, input }, limit: 2 };
   await backend.getLogIds(request);
   for (const [url, init] of fetchMock.mock.calls) {
     expect(url.searchParams.getAll("token")).toEqual(["share secret"]);
     expect(init.headers.has("Authorization")).toBe(false);
   }
-  expect(fetchMock.mock.calls[0][0].pathname).toBe("/share-api/validate-filter-dsl");
-  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ input });
+  expect(fetchMock.mock.calls[0][0].pathname).toBe("/share-api/apply-filter");
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ filter: { option: { kind: "dsl" }, input }, dryrun: true });
   expect(fetchMock.mock.calls[1][0].pathname).toBe("/share-api/logs/ids");
   expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual(request);
-  expect(backend.replaceSessionFilter).toBeUndefined();
+  expect(backend.replaceSessionView).toBeUndefined();
 });
 
 test("share SSE forwards scoped invalidations without polling metadata or exposing write capabilities", async () => {
@@ -96,7 +96,7 @@ test("share SSE forwards scoped invalidations without polling metadata or exposi
   expect(url.searchParams.getAll("token")).toEqual(["share secret"]);
   expect(init.referrerPolicy).toBe("no-referrer");
   expect(backend.replay).toBeUndefined();
-  expect(backend.replaceSessionFilter).toBeUndefined();
+  expect(backend.replaceSessionView).toBeUndefined();
   stop();
 });
 
@@ -160,7 +160,7 @@ test("share backend returns scoped session state and leaves write-side methods u
   });
   expect(backend.replay).toBeUndefined();
   expect(backend.replaceSessionView).toBeUndefined();
-  expect(backend.replaceSessionFilter).toBeUndefined();
+
   expect(backend.listHttpApprovals).toBeUndefined();
   expect(backend.listLocalIps).toBeUndefined();
 });

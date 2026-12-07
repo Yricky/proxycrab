@@ -225,10 +225,6 @@ export function createHttpBackend(
     getLogIds: (requestValue: LogIdsRequest) => call("/api/logs/ids", json("POST", requestValue)),
     getLogViews: (requestValue: LogViewsRequest) =>
       call("/api/logs/views", json("POST", requestValue)),
-    validateFilterDsl: (input: string) =>
-      call("/ui-api/validate-filter-dsl", json("POST", { input })),
-    validateFilterRegex: (pattern: string) =>
-      call("/ui-api/validate-filter-regex", json("POST", { pattern })),
     getWebSocketMessages: (sessionId, id, side, afterId, limit = 500) =>
       call(
         query(`/api/logs/${id}/websocket/messages`, {
@@ -315,8 +311,8 @@ export function createHttpBackend(
       call(query("/api/session-view", { session_id: sessionId })),
     replaceSessionView: (sessionId: number | null, requestValue: ReplaceSessionViewRequest) =>
       call(query("/api/session-view", { session_id: sessionId }), json("PUT", requestValue)),
-    replaceSessionFilter: (sessionId, filter) =>
-      call(`/api/sessions/${sessionId}/filter`, json("PUT", filter)),
+    applyFilter: (sessionId, request) =>
+      call(`/api/sessions/${sessionId}/filter`, json("PUT", request)),
 
     listRedactionScripts: () => call("/api/redaction-scripts"),
     getRedactionScript: (name) => call(scriptPath("redaction-scripts", name)),

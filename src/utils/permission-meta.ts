@@ -58,7 +58,7 @@ export const ACTION_META: Readonly<Record<string, PermissionActionMeta>> = {
   },
   "GET /api/logs/{id}/body": { label: "读取日志正文", impact: "read", redaction: true },
   "GET /api/logs/{id}": { label: "读取日志详情", impact: "read", redaction: true },
-  "GET /api/session-view": { label: "读取 Session 视图", impact: "read", redaction: true },
+  "GET /api/session-view": { label: "读取 Session 视图", impact: "read" },
   "PUT /api/session-view": { label: "替换 Session 视图", impact: "write" },
   "GET /api/session-interceptors": { label: "读取拦截器链", impact: "read" },
   "PUT /api/session-interceptors": { label: "替换拦截器链", impact: "write" },

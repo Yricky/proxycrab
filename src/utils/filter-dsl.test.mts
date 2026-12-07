@@ -1,5 +1,40 @@
 import { expect, test } from "vitest";
-import { dslString, toDslFilter } from "./filter-dsl";
+import { appendDslCondition, dslString, toDslFilter } from "./filter-dsl";
+
+test.each([
+  { current: "@uri('a')", group: false },
+  { current: "!@uri('a')", group: false },
+  { current: "@uri('a') & @method('GET')", group: false },
+  { current: "@id >= 20 && (@uri('a') | @method('GET'))", group: false },
+  { current: "(@uri('a') | @method('GET'))", group: false },
+  { current: "!(@uri('a') | @method('GET'))", group: false },
+  { current: "((@uri('a') | @method('GET')))", group: false },
+  { current: "@uri('a' | ext'b')", group: false },
+  { current: "@uri(reg'[(|)]')", group: false },
+  { current: `#business/filter('a | (b) \\' c')`, group: false },
+  { current: `#business/filter("a | (b) \\\" c")`, group: false },
+  { current: `@uri('a\\\\') | @method('GET')`, group: true },
+  { current: `@uri('a\\n|b')`, group: false },
+  { current: "@uri('a') | @method('GET')", group: true },
+  { current: "(@uri('a')) || @method('GET') & @id > 20", group: true },
+  { current: "@id > 20 & @uri('a') | @method('GET')", group: true },
+  { current: "(@uri('a'))\n|\n(@method('GET'))", group: true },
+])("appending predicates preserves precedence for $current", ({ current, group }) => {
+  const condition = "!@code(ext'504')";
+  expect(appendDslCondition(current, condition, "&")).toBe(
+    `${group ? `(${current})` : current} & ${condition}`,
+  );
+  expect(appendDslCondition(current, condition, "|")).toBe(`${current} | ${condition}`);
+  expect(appendDslCondition(current, condition)).toBe(condition);
+});
+
+test.each(["", "  ", "\n\t"])(
+  "empty current condition %j needs no operator or parentheses",
+  (current) => {
+    expect(appendDslCondition(current, "@id >= 20", "&")).toBe("@id >= 20");
+    expect(appendDslCondition(current, "@id >= 20", "|")).toBe("@id >= 20");
+  },
+);
 
 test("literal encoding preserves quotes, regex escapes and real newlines", () => {
   expect(dslString('it\'s "quoted"\\n\n')).toBe("'it\\'s \"quoted\"\\\\n\n'");

@@ -148,6 +148,9 @@ and `URL.searchParams.set` so the token is encoded correctly. No `Authorization`
 scripts use `/api/*` and do not support share authentication; use an HTTP client directly.
 
 1. Call `GET /share-api/bootstrap` to obtain `session`, `view`, `proxy_status`, and `api_port`.
+   The top-level `redaction_revision` seeds policy invalidation; SSE supplies subsequent revisions.
+   `view` and `/api/session-view` or `/share-api/session-view` return configuration only, with no
+   revision or script resolution; supported capture reads still fail closed.
    Use `session.id` for evidence; an optional `id` in the original page URL identifies a capture to
    inspect, rather than a Session ID.
 2. Query `POST /share-api/logs/ids` with an explicit filter (or `{}` for all captures).
@@ -241,7 +244,13 @@ separately authorized management identity and the ordinary management workflow.
 
    The bundled query script and direct `POST /api/logs/ids` calls are always read-only. Save a
    Session filter only when the user explicitly requests it, through
-   `PUT /api/sessions/{id}/filter`. Column matching is case-sensitive; add `--regex` to
+   `PUT /api/sessions/{id}/filter` with `{filter, dryrun:false}` (the old flat
+   SessionFilter request is no longer accepted). Use `filter-apply.mjs --session-id 3 --dsl EXPRESSION`
+   for an explicitly authorized save, or add `--dryrun` to validate without mutation, Lua execution,
+   log scanning or change events. Both return `{diagnostics,references,view}`; inspect diagnostics
+   before reading IDs. Sharing never persists; persistence is fixed by the server entry point,
+   not a request field. There are no standalone
+   DSL/regex validation endpoints. Column matching is case-sensitive; add `--regex` to
    `log-query.mjs` for Rust `fancy-regex` syntax, including anchors, inline `(?i)` flags,
    lookaround such as `^(?!.*xxx).*$` to exclude values containing `xxx`, and backreferences.
    Matching runtime errors, including backtracking-limit errors, count as non-matches.

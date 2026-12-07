@@ -196,8 +196,6 @@ export function createTauriBackend(): Backend {
 
     getLogIds: (request: LogIdsRequest) => call("get_log_ids", { request }),
     getLogViews: (request: LogViewsRequest) => call("get_log_views", { request }),
-    validateFilterDsl: (input: string) => call("validate_filter_dsl", { input }),
-    validateFilterRegex: (pattern: string) => call("validate_filter_regex", { pattern }),
     getWebSocketMessages: (sessionId, id, side, afterId, limit = 500) =>
       call("get_websocket_messages", { sessionId, id, side, afterId, limit }),
     fetchWebSocketMessageBody: async (sessionId, id, side, messageId) => {
@@ -241,8 +239,7 @@ export function createTauriBackend(): Backend {
     getSessionView: (sessionId: number | null) => call("get_session_view", { sessionId }),
     replaceSessionView: (sessionId: number | null, request: ReplaceSessionViewRequest) =>
       call("replace_session_view", { sessionId, request }),
-    replaceSessionFilter: (sessionId, filter) =>
-      call("replace_session_filter", { sessionId, filter }),
+    applyFilter: (sessionId, request) => call("apply_filter", { sessionId, request }),
 
     listRedactionScripts: () => call("list_redaction_scripts"),
     getRedactionScript: (name) => call("get_redaction_script", { name }),

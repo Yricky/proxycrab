@@ -47,8 +47,19 @@ Keep legacy column options/API shapes unchanged and provide local timestamp RHS 
 
 Replace the cell filter action with six exact match/exclusion and AND/OR variants. Numeric
 ID/created_at/updated_at use >= and <=, with raw millisecond metadata for times. Combine against
-the applied filter after converting old column/Lua options, preserving grouping; empty current
-filters collapse to the new predicate. Share filtering stays local and entries require DSL support.
+the applied filter after converting old column/Lua options, preserving grouping. Add parentheses
+only when appending AND to an existing top-level OR; skip quoted strings and nested conditions.
+Empty current filters collapse to the new predicate. Share filtering stays local and entries require DSL support.
+
+## Accepted extension: apply and dryrun
+
+Delete standalone DSL/regex validation transports. The application endpoint takes
+`{filter,dryrun}` and always returns `{diagnostics,references,view}`. Both modes share syntax,
+regex and script-identity checks without Lua execution or log scanning. Only successful non-dryrun
+requests on management/desktop entry points persist and notify. Shares never persist and use token
+Session scope. Persistence is server-owned; there is no local field in the request. Editors
+send dryrun after 500ms idle and submit non-dryrun immediately on Enter, cancelling the timer and
+rejecting stale replies. Validation/query failures retain previous results and effective filters.
 
 ## Tasks
 
