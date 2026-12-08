@@ -13,7 +13,7 @@ use axum::{
     extract::{Extension, Path, Query, Request, State},
     http::{
         HeaderMap, HeaderValue, StatusCode,
-        header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, REFERRER_POLICY},
+        header::{CACHE_CONTROL, CONTENT_TYPE, REFERRER_POLICY},
     },
     middleware::{self, Next},
     response::{IntoResponse, Response, sse::Event},
@@ -24,10 +24,7 @@ use futures::{
     StreamExt,
     stream::{self, BoxStream},
 };
-use proxy_crab_mitm::{
-    model::{InterceptorScriptContent, Script},
-    storage::BodySide,
-};
+use proxy_crab_mitm::{model::Script, storage::BodySide};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -41,7 +38,7 @@ use crate::{
         BodyQuery, ErrorCode, HttpApiChange, HttpApiResource, LogIdsRequest, LogViewsRequest,
         ManagerError, SessionViewPayload,
     },
-    http::body_response,
+    http::{body_response, interceptor_script_response},
     permission::{PermissionManager, RedactionIdentity},
 };
 
@@ -1149,26 +1146,11 @@ async fn log_interceptor_content(
     Extension(scope): Extension<ShareScope>,
     Path((id, execution_id)): Path<(u64, u64)>,
 ) -> Result<Response, ShareApiError> {
-    let InterceptorScriptContent { hash, content } = state
+    let script = state
         .manager
         .interceptor_script_content(Some(scope.session_id), id, execution_id)
         .await?;
-    let length = content.len();
-    let mut response = Response::new(Body::from(content));
-    let headers = response.headers_mut();
-    headers.insert(
-        CONTENT_TYPE,
-        HeaderValue::from_static("text/plain; charset=utf-8"),
-    );
-    headers.insert(
-        CONTENT_LENGTH,
-        HeaderValue::from_str(&length.to_string()).expect("usize is always a valid Content-Length"),
-    );
-    headers.insert(
-        "x-proxycrab-script-sha256",
-        HeaderValue::from_str(&hash).expect("SHA-256 hex is a safe header value"),
-    );
-    Ok(response)
+    Ok(interceptor_script_response(script))
 }
 
 async fn log_interceptor_snapshot(

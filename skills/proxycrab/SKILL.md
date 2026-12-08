@@ -196,6 +196,7 @@ Authority for sandbox globals and methods, including the read-only capture and H
 - [Bytes views](references/lua-api.md#bytes-views)
 - [Base64 and JSON globals](references/lua-api.md#base64-and-json-globals)
 - [Protobuf without a schema](references/lua-api.md#protobuf-without-a-schema)
+- [Protobuf with schemas](references/lua-api.md#protobuf-with-schemas)
 - [Routing scripts](references/lua-api.md#routing-scripts)
 - [Filter scripts](references/lua-api.md#filter-scripts)
 - [Custom-column scripts](references/lua-api.md#custom-column-scripts)

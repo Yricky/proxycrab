@@ -1,7 +1,12 @@
-//! Schema-free wire decoding. Length-delimited values stay bytes until explicitly interpreted.
-use mlua::{Error as LuaError, IntoLua, Lua, Table, Value};
+//! Wire tables and compiled schema APIs. Length-delimited wire values stay bytes until interpreted.
+use mlua::{Error as LuaError, IntoLua, Lua, MetaMethod, Table, UserData, UserDataMethods, Value};
 
 use super::{INSTRUCTION_LIMIT, InstructionCounter, MEMORY_LIMIT, bytes::BytesView};
+
+mod schema;
+#[cfg(test)]
+mod schema_tests;
+mod wire;
 
 const FIELD_LIMIT: usize = 10_000;
 const GROUP_DEPTH_LIMIT: usize = 64;
@@ -10,6 +15,7 @@ const MAX_FIELD: i64 = (1 << 29) - 1;
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let module = lua.create_table()?;
     module.set("decode", lua.create_function(decode)?)?;
+    module.set("encode", lua.create_function(wire::encode)?)?;
     module.set(
         "get",
         lua.create_function(
@@ -40,10 +46,29 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         )?,
     )?;
     module.set("as", lua.create_function(interpret)?)?;
-    lua.globals().set(
-        "protobuf",
-        super::codec::read_only_module(lua, module, "protobuf")?,
-    )
+    module.set(
+        "instance",
+        lua.create_function(|_, ()| Ok(schema::Instance::default()))?,
+    )?;
+    lua.globals().set("protobuf", ProtobufModule(module))
+}
+
+// Userdata prevents rawset from shadowing functions shared by reusable row environments.
+struct ProtobufModule(Table);
+impl UserData for ProtobufModule {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_meta_method(MetaMethod::Index, |_, this, key: Value| {
+            this.0.raw_get::<Value>(key)
+        });
+        methods.add_meta_method(
+            MetaMethod::NewIndex,
+            |_, _, (_key, _value): (Value, Value)| {
+                Err::<(), _>(LuaError::runtime(
+                    "attempt to modify read-only protobuf module",
+                ))
+            },
+        );
+    }
 }
 
 fn positive_integer(value: Value, max: i64, label: &str) -> mlua::Result<i64> {
@@ -287,6 +312,62 @@ mod tests {
             -- Valid wire data remains bytes even if it is also valid UTF-8.
             assert(protobuf.as(m[7], 'string') == string.char(8, 7))
         "#);
+    }
+
+    #[test]
+    fn protobuf_wire_encoder_round_trips_and_validates_inputs() {
+        run(r#"
+            local raw = string.char(8, 150, 1, 18, 3) .. 'abc'
+                .. string.char(8, 1, 25) .. string.rep(string.char(255), 8)
+                .. string.char(37) .. string.rep(string.char(255), 4)
+                .. string.char(43, 8, 1, 44)
+            local fields = protobuf.decode(raw)
+            assert(protobuf.encode(fields):to_string() == raw)
+            fields[2].value = bytes.view('xyz')
+            local encoded = protobuf.encode(fields)
+            fields[2].value[1] = 0
+            assert(protobuf.as(protobuf.decode(encoded)[2], 'string') == 'xyz')
+            assert(#protobuf.encode({}) == 0)
+            assert(protobuf.encode(protobuf.decode(string.char(8, 128, 0))):to_string() == string.char(8, 0))
+            for _, bad in ipairs({
+                {[2] = fields[1]}, {fields[1], extra = true},
+                {{field=0, wire=0, value='0'}}, {{field=1, wire=4, value='0'}},
+                {{field=1, wire=0, value='18446744073709551616'}},
+                {{field=1, wire=5, value=4294967296}}, {{field=1, wire=2, value={}}},
+            }) do assert(not pcall(protobuf.encode, bad)) end
+            local cycle = {}; cycle[1] = {field=1, wire=3, value=cycle}
+            assert(not pcall(protobuf.encode, cycle))
+        "#);
+    }
+
+    #[test]
+    fn protobuf_wire_encoder_obeys_limits() {
+        let (lua, _) = safe_lua().unwrap();
+        let error = lua
+            .load(
+                r#"
+            local fields = {}
+            for i = 1, 10001 do fields[i] = {field=1, wire=0, value='0'} end
+            return protobuf.encode(fields)
+        "#,
+            )
+            .eval::<mlua::Value>()
+            .unwrap_err();
+        assert!(error.to_string().contains("field count"), "{error}");
+        let file = tempfile::NamedTempFile::new().unwrap();
+        file.as_file().set_len(16 * 1024 * 1024).unwrap();
+        let (lua, _) = safe_lua().unwrap();
+        lua.globals()
+            .set(
+                "large",
+                Source::file(file.path()).unwrap().view(&lua).unwrap(),
+            )
+            .unwrap();
+        let error = lua
+            .load("return protobuf.encode({{field=1, wire=2, value=large}})")
+            .eval::<mlua::Value>()
+            .unwrap_err();
+        assert!(error.to_string().contains("16 MiB"), "{error}");
     }
 
     #[test]

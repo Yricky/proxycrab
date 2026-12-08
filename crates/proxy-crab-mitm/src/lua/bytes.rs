@@ -123,13 +123,20 @@ impl Source {
 // Payload edits themselves are Lua strings and are already charged by its allocator.
 #[derive(Clone, Default)]
 struct NativeMemory(Arc<AtomicUsize>);
-struct Charge {
+pub(in crate::lua) struct Charge {
     lua: WeakLua,
     memory: NativeMemory,
     size: usize,
 }
 impl Charge {
-    fn new(lua: &Lua, size: usize) -> mlua::Result<Self> {
+    pub(in crate::lua) fn grow(&mut self, lua: &Lua, size: usize) -> mlua::Result<()> {
+        let mut extra = Self::new(lua, size)?;
+        self.size += size;
+        extra.size = 0;
+        Ok(())
+    }
+
+    pub(in crate::lua) fn new(lua: &Lua, size: usize) -> mlua::Result<Self> {
         let memory = lua
             .app_data_ref::<NativeMemory>()
             .expect("bytes budget installed")

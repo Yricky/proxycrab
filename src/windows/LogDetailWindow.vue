@@ -267,10 +267,16 @@ onBeforeUnmount(() => {
 
 const activeTab = ref<LogDetailTab>(appStore.logDetailTab);
 
-const interceptorCount = computed(
-  () =>
-    (detail.value?.request_interceptors.length ?? 0) +
-    (detail.value?.response_interceptors.length ?? 0),
+const interceptorGroups = computed(() => {
+  const log = detail.value;
+  if (!log) return [];
+  return [
+    { title: "请求拦截器", executions: log.request_interceptors },
+    { title: "响应拦截器", executions: log.response_interceptors },
+  ].filter((group) => group.executions.length > 0);
+});
+const interceptorCount = computed(() =>
+  interceptorGroups.value.reduce((count, group) => count + group.executions.length, 0),
 );
 
 const tabs = computed(() => [
@@ -802,62 +808,10 @@ function headerCount(headers: HeaderItem[]): string {
       <!-- 拦截器执行记录 -->
       <div v-if="!isWebSocket" v-show="activeTab === 'modifications'" class="tab-page">
         <div class="pane-top full">
-          <section v-if="detail.request_interceptors.length > 0" class="execution-section">
-            <div class="execution-section-title">{{ t("请求拦截器") }}</div>
+          <section v-for="group in interceptorGroups" :key="group.title" class="execution-section">
+            <div class="execution-section-title">{{ t(group.title) }}</div>
             <article
-              v-for="execution in detail.request_interceptors"
-              :key="execution.execution_id"
-              class="card execution-card"
-            >
-              <div class="execution-head">
-                <span class="execution-order">#{{ execution.position + 1 }}</span>
-                <span class="execution-name mono" :title="scriptTitle(execution)">{{
-                  scriptLabel(execution)
-                }}</span>
-                <span v-if="execution.origin === 'temporary'" class="execution-origin">{{
-                  t("临时")
-                }}</span>
-                <span v-else-if="!execution.completed" class="execution-origin waiting">{{
-                  t("暂停中")
-                }}</span>
-                <span class="execution-hash mono">{{ execution.script_hash.slice(0, 12) }}</span>
-                <span class="execution-actions">
-                  <button class="execution-open" @click="openExecution(execution)">
-                    {{ t("查看历史脚本") }}
-                  </button>
-                  <button
-                    v-if="execution.has_snapshot"
-                    class="execution-open"
-                    @click="openSnapshot(execution)"
-                  >
-                    {{ t("查看进入拦截器前的快照") }}
-                  </button>
-                </span>
-              </div>
-              <div v-if="execution.error" class="execution-error mono">
-                {{ execution.error }}
-              </div>
-              <div v-if="execution.modifications.length === 0" class="execution-no-change">
-                {{ t("已执行，未产生修改") }}
-              </div>
-              <ul v-else class="mod-list">
-                <li v-for="(row, i) in modificationRows(execution)" :key="i" class="mod-item">
-                  <span class="mod-badge">{{ modificationLabel(row.mod) }}</span>
-                  <span
-                    class="mod-detail mono"
-                    :class="{ clickable: row.truncated }"
-                    :title="row.truncated ? t('点击查看完整内容') : undefined"
-                    @click="openModDetail(execution, i, row)"
-                    >{{ row.text }}</span
-                  >
-                </li>
-              </ul>
-            </article>
-          </section>
-          <section v-if="detail.response_interceptors.length > 0" class="execution-section">
-            <div class="execution-section-title">{{ t("响应拦截器") }}</div>
-            <article
-              v-for="execution in detail.response_interceptors"
+              v-for="execution in group.executions"
               :key="execution.execution_id"
               class="card execution-card"
             >
@@ -1074,7 +1028,6 @@ function headerCount(headers: HeaderItem[]): string {
 .o-stale .o-dot {
   background: var(--text-faint);
 }
-
 
 .meta-item {
   font-size: 11px;

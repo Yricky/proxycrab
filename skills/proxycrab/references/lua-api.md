@@ -214,11 +214,13 @@ Interceptor bodies and persisted capture bodies expose the same decoded JSON rep
 ## Protobuf without a schema
 
 Every sandbox provides the read-only global `protobuf` module. It decodes raw protobuf message
-bytes without a `.proto` file; field names and semantic types are not inferred.
+bytes without a `.proto` file; field names and semantic types are not inferred. The module is
+read-only userdata, including against `rawset`, and also provides the schema API below.
 
 | API | Result |
 | --- | --- |
 | `protobuf.decode(data)` | Ordered, mutable array of `{field, wire, value}` tables; accepts a binary string or bytes view |
+| `protobuf.encode(fields)` | Encode an ordered wire array into a bytes view |
 | `protobuf.get(message, number, index?)` | Field table for the 1-based occurrence (default 1), or `nil` when absent |
 | `protobuf.as(field, type)` | Explicit interpretation: `uint64`, `string`, `bytes`, or `message` |
 
@@ -240,7 +242,8 @@ implicit recursion is performed.
 `as(field, "uint64")` requires wire 0 and returns a decimal string. `string`, `bytes`, and
 `message` require wire 2: `string` strictly validates UTF-8 (including valid control characters),
 `bytes` returns a separate editable snapshot, and `message` explicitly decodes the complete payload.
-Other scalar interpretations, packed arrays, encoding and field-name schemas are unavailable.
+Other scalar interpretations and packed arrays are unavailable in this wire-level API; use a schema
+for declared types, field names and packed decoding.
 `get` requires integer field numbers in 1..536870911 and positive integer occurrence indices;
 it does not merge repeats or apply last-value semantics.
 
@@ -263,8 +266,94 @@ read through bounded windows and retained as ranges instead of being fully mater
 Errors raise a Lua runtime error; no partial result is returned. Malformed wire-data errors include
 a 1-based byte offset relative to the message being decoded. Use `pcall` for expected failures.
 Edits to the input or a returned bytes snapshot do not change other snapshots or submit a body
-replacement. There is no `body:as_protobuf()` or protobuf encoder. HTTP `as_bytes()` handles its
-normal content decoding; gRPC framing/compression must be handled separately before `decode`.
+replacement. There is no `body:as_protobuf()`. HTTP `as_bytes()` handles its normal content decoding;
+gRPC framing/compression must be handled separately before decoding.
+
+`protobuf.encode(fields)` validates a dense ordered array and encodes wire types 0/1/2/3/5 using
+the value representations above. Wire-2 values accept strings or bytes views. Groups contain child
+arrays; wire 4 is emitted automatically. Field order and repeats are preserved, but noncanonical
+varints are normalized, so byte-for-byte round trips are not promised. Sparse arrays, extra array
+keys, invalid values, cycles/depth overflow and oversized outputs raise errors. The result is an
+independent bytes view; changing a source view afterwards does not change it. Native validation,
+encoding and payload copies share the work/memory budgets; output is limited to 16 MiB.
+
+## Protobuf with schemas
+
+`protobuf.instance()` creates a memory-only collection of proto source files:
+
+```lua
+local inst = protobuf.instance()
+inst:install("reply.proto", [[
+package example;
+import "common.proto";
+message Reply { User user = 3; }
+]])
+inst:install("common.proto", [[
+syntax = "proto3";
+package example;
+message User { uint64 id = 1; string name = 2; }
+]])
+local schema = inst:compile({ add_default = false, enum_type = "name" })
+local value = schema:decode("example.Reply", entry.resp.body:as_bytes())
+local encoded = schema:encode("example.Reply", value)
+-- Only in a response interceptor, when a live Body replacement is intended:
+-- resp.body:replace_with_bytes(encoded)
+```
+
+| API | Behavior |
+| --- | --- |
+| `inst:install(filename, text)` | Register UTF-8 source; overwrite the same name. Installation order is irrelevant. |
+| `inst:compile(options?)` | Compile every installed file; return an immutable schema snapshot or raise an error. |
+| `schema:decode(message_type, data)` | Decode a binary string or bytes view into a mutable field-name table. |
+| `schema:encode(message_type, value)` | Encode a field-name table into an independent bytes view. |
+
+Files use relative `.proto` paths (at most 255 bytes), without empty, `.`, `..`, backslash or
+control-character segments. Imports resolve exact installed names, including ordinary/public/weak
+imports. Missing imports always fail compilation, including `google/protobuf/*.proto` unless
+explicitly installed. There is no disk/network access or implicit built-in source. Each file reads
+its own proto2/proto3 syntax declaration; an omitted declaration defaults to **proto3**, unlike the
+standard compiler default. Later installs/recompilation never modify an existing schema.
+Compilation errors include filename and source line/column when available.
+
+Options default to `{add_default=false, enum_type="name"}`; partial options use these defaults.
+Only these two keys are accepted. `add_default` must be boolean. `enum_type` must be `name` or
+`number`, and controls decode output only. Encoding always accepts enum names or signed 32-bit
+integer values. Unknown enum values decode as numbers even in name mode.
+
+| Proto type | Lua representation |
+| --- | --- |
+| message | Table keyed by exact proto field names, not JSON names |
+| repeated | Dense 1-based array, including packed scalar fields |
+| map | Table; keys use the scalar mapping below, including decimal strings for 64-bit keys |
+| bool / string | Boolean / valid UTF-8 string |
+| int32 / sint32 / sfixed32 / uint32 / fixed32 | Range-checked Lua integer |
+| int64 / sint64 / sfixed64 / uint64 / fixed64 | Range-checked decimal string, never a floating-point number |
+| float / double | Lua number; IEEE NaN/infinities are supported, finite float overflow is rejected |
+| bytes | Bytes view on decode; string or bytes view on encode |
+| enum | Name or number according to options; unknown values remain numeric |
+
+With `add_default=false`, absent values are omitted. Ordinary proto3 scalars do not preserve
+explicit default-value presence; proto2 and proto3 optional fields do. With `add_default=true`,
+missing scalars use their proto defaults and repeated/maps become empty tables. Missing message
+fields and unselected oneof members are never generated; proto3 optional scalars can receive defaults.
+Encoding multiple oneof members, unknown Lua field names, invalid types/ranges, sparse repeated
+arrays, cyclic tables or duplicate normalized map keys fails. Missing proto2 required fields fail
+encoding, but incomplete messages can be decoded according to `add_default`.
+
+Unknown wire fields, including nested ones, are not exposed or preserved during schema re-encoding.
+The schema mapping exposes ordinary fields, not extension-field APIs. Repeated fields, maps,
+nested messages and proto2 groups use their declared protobuf encoding. No gRPC framing or
+compression inference is performed.
+
+Limits: 64 files per instance, 256 KiB per file, 1 MiB total source, 50,000 lexical tokens per file,
+and 64 source nesting levels. Compilation reserves conservative native working/descriptor memory
+from the shared 16 MiB sandbox budget; a VM-local cache retains at most four compiled source sets.
+Compilation still charges lexical/native work on cache hits. Typed messages have 16 MiB input/output
+upper bounds, 64 nesting levels and a 10,000-entry preflight limit including nested tags and packed
+items. Unlike raw wire decoding, schema decoding materializes a bounded dynamic message; native
+buffers/collections reserve sandbox memory before allocation, and Lua results share the remaining
+budget. These upper bounds do not guarantee a given message fits. All failures raise Lua errors
+without partial output; use `pcall` when appropriate.
 
 ## Routing scripts
 

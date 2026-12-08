@@ -2941,8 +2941,15 @@ mod tests {
     #[test]
     fn protobuf_module_is_available_to_all_script_types_and_reusable() {
         let entry = entry();
-        let expression =
-            "protobuf.as(protobuf.get(protobuf.decode(string.char(8,150,1)), 1), 'uint64')";
+        let expression = r#"(function()
+            local inst = protobuf.instance()
+            inst:install('m.proto', 'message M { uint64 id=1; }')
+            local schema = inst:compile()
+            local encoded = schema:encode('M', {id='150'})
+            assert(schema:decode('M', encoded).id == '150')
+            local fields = protobuf.decode(encoded)
+            return protobuf.as(protobuf.get(protobuf.decode(protobuf.encode(fields)), 1), 'uint64')
+        end)()"#;
         let filter =
             FilterEvaluator::new(&format!("return {expression} == '150'"), "protobuf").unwrap();
         let column = ColumnEvaluator::new(&format!("return {expression}"), "protobuf").unwrap();
@@ -3004,7 +3011,10 @@ mod tests {
 
     #[test]
     fn protobuf_skill_fixture_reads_binary_capture_bodies() {
-        let source = include_str!("../../../skills/proxycrab/evals/fixtures/test-protobuf.lua");
+        let sources = [
+            include_str!("../../../skills/proxycrab/evals/fixtures/test-protobuf.lua"),
+            include_str!("../../../skills/proxycrab/evals/fixtures/test-protobuf-schema.lua"),
+        ];
         let mut entry = entry();
         entry.request.uri = "http://example.com/proxycrab-skill-eval/protobuf".into();
         entry.outcome = CaptureOutcome::Success;
@@ -3022,15 +3032,72 @@ mod tests {
                 content_encodings: Vec::new(),
             }))
         });
-        let column = ColumnEvaluator::new(source, "protobuf-user").unwrap();
-        for _ in 0..2 {
+        for source in sources {
+            let column = ColumnEvaluator::new(source, "protobuf-user").unwrap();
+            for _ in 0..20 {
+                assert_eq!(
+                    column.evaluate_with_bodies(&entry, bodies.clone()).unwrap(),
+                    "Alice"
+                );
+            }
+            let mut missing = entry.clone();
+            missing.response = None;
             assert_eq!(
-                column.evaluate_with_bodies(&entry, bodies.clone()).unwrap(),
-                "Alice"
+                column
+                    .evaluate_with_bodies(&missing, bodies.clone())
+                    .unwrap(),
+                ""
             );
         }
-        entry.response = None;
-        assert_eq!(column.evaluate_with_bodies(&entry, bodies).unwrap(), "");
+    }
+
+    #[test]
+    fn protobuf_schema_replacement_persists_encoded_asset_bytes() {
+        use crate::asset::AssetStore;
+        use std::{fs::File, io::Read};
+        let root = tempfile::tempdir().unwrap();
+        let store = AssetStore::open(root.path()).unwrap();
+        let original = store
+            .create_generated(|file| file.write_all(b"\x0a\x05Alice"))
+            .unwrap();
+        let request = entry().request;
+        let state = SharedInterceptorState::new_request(
+            request.method.clone(),
+            request.uri.clone(),
+            HeaderValues::new(),
+            RequestTags::new(),
+        );
+        state.set_asset_store(store);
+        state.set_body(Some(BodyReplacement::Asset(original.clone())));
+        let source = r#"
+            local inst=protobuf.instance()
+            inst:install('user.proto','message User { string name=1; }')
+            local schema=inst:compile()
+            local value=schema:decode('User',req.body:as_bytes())
+            value.name='Bob'
+            req.body:replace_with_bytes(schema:encode('User',value))
+            assert(schema:decode('User',req.body:as_bytes()).name=='Bob')
+        "#;
+        let journal = ModificationJournal::for_current_request(&request, &state);
+        let (effects, error) =
+            execute_request_with_state(source, &request, state, journal, "protobuf", None, None)
+                .unwrap();
+        assert!(error.is_none(), "{error:?}");
+        let Some(BodyReplacement::Asset(asset)) = effects.body else {
+            panic!("expected encoded Asset");
+        };
+        let mut bytes = Vec::new();
+        File::open(asset.path())
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, b"\x0a\x03Bob");
+        bytes.clear();
+        File::open(original.path())
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, b"\x0a\x05Alice");
     }
 
     #[test]
