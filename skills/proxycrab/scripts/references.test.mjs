@@ -54,6 +54,17 @@ test("HTTP capture example defines HTTP side names and repeated header entries",
   }
 });
 
+test("detail layouts are client-local and do not create a management API or Session-view mutation", () => {
+  const http = references.find(({ name }) => name === "http-api.md").text;
+  const section = http.split("### Client-local HTTP detail layout")[1]?.split("### ")[0] ?? "";
+  assert.ok(section.includes("proxycrab.detailLayout"));
+  assert.ok(section.includes("no management API"));
+  assert.ok(section.includes("Monaco language"));
+  assert.ok(section.includes("existing named column scripts"));
+  assert.ok(section.includes("does not replace the Session table view"));
+  assert.ok(section.includes("Breakpoint and WebSocket"));
+});
+
 test("Skill routes HTTP capture fields to the reference instead of redefining them", () => {
   assert.doesNotMatch(skill, /request_interceptors|response_interceptors|active_netlog/);
   assert.ok(skill.includes("(references/http-api.md#capture-logs)"));

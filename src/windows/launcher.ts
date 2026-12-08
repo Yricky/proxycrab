@@ -11,6 +11,7 @@ import { windowsStore } from "../stores/windows";
 import type { InterceptorExecution } from "../api/generated/InterceptorExecution";
 import type { InterceptorKind } from "../api/generated/InterceptorKind";
 import LogDetailWindow from "./LogDetailWindow.vue";
+import DetailLayoutWindow from "./DetailLayoutWindow.vue";
 import InterceptorManagerWindow from "./InterceptorManagerWindow.vue";
 import ColumnManagerWindow from "./ColumnManagerWindow.vue";
 import RedactionManagerWindow from "./RedactionManagerWindow.vue";
@@ -68,6 +69,15 @@ export function openReplay(prefill?: ReplayDraft): void {
     props: { prefill },
     width: 920,
     height: 640,
+  });
+}
+
+export function openDetailLayout(): void {
+  windowsStore.open("detail-layout", {
+    title: t("详情布局"),
+    component: DetailLayoutWindow,
+    width: 900,
+    height: 620,
   });
 }
 

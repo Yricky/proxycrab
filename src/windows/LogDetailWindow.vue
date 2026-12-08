@@ -10,14 +10,24 @@ import type { LogDetail } from "../api/generated/LogDetail";
 import type { Modification } from "../api/generated/Modification";
 import { BackendError } from "../api/backend-error";
 import { appStore, reportError, type LogDetailTab } from "../stores/app";
+import { detailLayoutStore } from "../stores/detail-layout";
+import { defaultDetailTabs, resizeDetailPair } from "../utils/detail-layout";
+import CustomDetailColumn from "../components/CustomDetailColumn.vue";
 import { proxyStore } from "../stores/proxy";
 import { isInactiveInProgress } from "../utils/capture-outcome";
 import MonacoEditor from "../components/MonacoEditor.vue";
 import BodyViewer from "../components/BodyViewer.vue";
 import WebSocketDetail from "../components/WebSocketDetail.vue";
-import { Io5Checkmark, Io5ChevronDown, Io5Copy, Io5Warning } from "vue-icons-plus/io5";
+import {
+  Io5Checkmark,
+  Io5ChevronDown,
+  Io5Copy,
+  Io5OptionsOutline,
+  Io5Warning,
+} from "vue-icons-plus/io5";
 import {
   openBase64,
+  openDetailLayout,
   openInterceptorSnapshot,
   openModificationValue,
   openReadonlyViewer,
@@ -256,6 +266,7 @@ onMounted(() => {
   }
 });
 onBeforeUnmount(() => {
+  cancelSplit?.();
   stopAutoRefresh();
   window.removeEventListener("focus", handleWindowFocus);
   window.removeEventListener("blur", handleWindowBlur);
@@ -279,32 +290,48 @@ const interceptorCount = computed(() =>
   interceptorGroups.value.reduce((count, group) => count + group.executions.length, 0),
 );
 
-const tabs = computed(() => [
-  { key: "request" as LogDetailTab, label: t("请求") },
-  {
-    key: "response" as LogDetailTab,
-    label: t("响应"),
-    disabled: !detail.value?.response,
-  },
-  {
-    key: "modifications" as LogDetailTab,
-    label: t("拦截器"),
-    count: interceptorCount.value,
-    disabled: interceptorCount.value === 0,
-  },
-]);
+const configurable = computed(() => props.breakpointId === undefined);
+const breakpointTabs = ref(defaultDetailTabs());
+const layouts = computed(() =>
+  configurable.value ? detailLayoutStore.tabs : breakpointTabs.value,
+);
+const tabs = computed(() =>
+  layouts.value.map((tab) => ({
+    ...tab,
+    label:
+      tab.name === "请求"
+        ? t("请求")
+        : tab.name === "响应"
+          ? t("响应")
+          : tab.name === "拦截器"
+            ? t("拦截器")
+            : tab.name,
+    count: tab.columns.some((column) => column.kind === "interceptors")
+      ? interceptorCount.value
+      : 0,
+    disabled:
+      !configurable.value &&
+      ((tab.id === "response" && !detail.value?.response) ||
+        (tab.id === "modifications" && interceptorCount.value === 0)),
+  })),
+);
+const currentTab = computed(() => tabs.value.find((tab) => tab.id === activeTab.value));
 
 function selectTab(tab: LogDetailTab): void {
   activeTab.value = tab;
-  appStore.logDetailTab = tab;
+  if (configurable.value) appStore.logDetailTab = tab;
 }
 
-watch(tabs, (nextTabs) => {
-  if (!detail.value || breakpoint.value) return;
-  if (nextTabs.find((tab) => tab.key === activeTab.value)?.disabled) {
-    activeTab.value = "request";
-  }
-});
+watch(
+  tabs,
+  (nextTabs) => {
+    if (breakpoint.value) return;
+    if (!nextTabs.some((tab) => tab.id === activeTab.value && !tab.disabled)) {
+      activeTab.value = nextTabs.find((tab) => !tab.disabled)?.id ?? "";
+    }
+  },
+  { immediate: true },
+);
 
 const bodyTarget = computed<BodyTarget>(() => {
   if (breakpoint.value && props.breakpointId !== undefined) {
@@ -317,26 +344,63 @@ const bodyTarget = computed<BodyTarget>(() => {
   };
 });
 
-// ---------- 信息区 / Body 分隔条 ----------
-
-const leftRatio = ref(0.6);
-
-function startSplit(event: PointerEvent): void {
-  const page = (event.currentTarget as HTMLElement).parentElement;
-  if (!page) return;
-  const rect = page.getBoundingClientRect();
-  const onMove = (e: PointerEvent) => {
-    const ratio = (e.clientX - rect.left) / rect.width;
-    leftRatio.value = Math.min(0.85, Math.max(0.15, ratio));
+// ---------- Weighted adjacent columns ----------
+const splitting = ref(false);
+let cancelSplit: (() => void) | undefined;
+function startSplit(event: PointerEvent, index: number): void {
+  if (event.button !== 0) return;
+  cancelSplit?.();
+  const tab = layouts.value.find((tab) => tab.id === activeTab.value);
+  const left = tab?.columns[index];
+  const right = tab?.columns[index + 1];
+  const handle = event.currentTarget as HTMLElement;
+  const pairWidth =
+    (handle.previousElementSibling?.getBoundingClientRect().width ?? 0) +
+    (handle.nextElementSibling?.getBoundingClientRect().width ?? 0);
+  if (!tab || !left || !right || pairWidth <= 0) return;
+  event.preventDefault();
+  const startX = event.clientX;
+  const weights = [left.weight, right.weight] as const;
+  splitting.value = true;
+  handle.setPointerCapture(event.pointerId);
+  const onMove = (next: PointerEvent) => {
+    if (next.pointerId !== event.pointerId) return;
+    [left.weight, right.weight] = resizeDetailPair(
+      weights[0],
+      weights[1],
+      next.clientX - startX,
+      pairWidth,
+    );
   };
-  const onUp = () => {
+  const finish = (commit: boolean) => {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onCancel);
+    if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+    splitting.value = false;
+    cancelSplit = undefined;
+    if (!commit) [left.weight, right.weight] = weights;
+    else if (configurable.value && layouts.value.includes(tab)) {
+      try {
+        detailLayoutStore.persistWeights();
+      } catch (error) {
+        [left.weight, right.weight] = weights;
+        reportError(error, t("保存详情布局失败"));
+      }
+    }
   };
+  const onUp = (next: PointerEvent) => {
+    if (next.pointerId === event.pointerId) finish(true);
+  };
+  const onCancel = (next: PointerEvent) => {
+    if (next.pointerId === event.pointerId) finish(false);
+  };
+  cancelSplit = () => finish(false);
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
-  event.preventDefault();
+  window.addEventListener("pointercancel", onCancel);
 }
+watch([activeTab, layouts], () => cancelSplit?.());
 
 // ---------- summary ----------
 
@@ -706,161 +770,196 @@ function headerCount(headers: HeaderItem[]): string {
         </div>
       </section>
 
-      <!-- Tab 栏 -->
+      <!-- Configuration-driven HTTP tabs; WebSocket remains separate. -->
       <nav v-if="!isWebSocket" class="tab-bar">
         <button
           v-for="tab in tabs"
-          :key="tab.key"
+          :key="tab.id"
           class="tab-btn"
-          :class="{ active: activeTab === tab.key }"
+          :class="{ active: activeTab === tab.id }"
           :disabled="tab.disabled"
-          @click="selectTab(tab.key)"
+          @click="selectTab(tab.id)"
         >
-          {{ tab.label }}
-          <span v-if="tab.count" class="tab-count">{{ tab.count }}</span>
+          {{ tab.label }}<span v-if="tab.count" class="tab-count">{{ tab.count }}</span>
+        </button>
+        <span class="summary-spacer" />
+        <button
+          v-if="configurable"
+          class="btn icon"
+          :title="t('配置详情布局')"
+          :aria-label="t('配置详情布局')"
+          @click="openDetailLayout"
+        >
+          <Io5OptionsOutline :size="14" />
         </button>
       </nav>
+      <div v-if="!isWebSocket" class="detail-columns" :class="{ splitting }">
+        <template v-if="currentTab">
+          <template v-for="(column, index) in currentTab.columns" :key="column.id">
+            <div class="detail-column" :style="{ flex: column.weight }">
+              <div v-if="column.kind === 'request-meta'" class="pane-top">
+                <section v-if="queryParams.length > 0" class="card">
+                  <div class="card-title">
+                    {{ t("Query 参数") }}
+                    <span class="count-badge">{{ queryParams.length }}</span>
+                  </div>
+                  <table class="kv-table">
+                    <tbody>
+                      <tr v-for="(p, i) in queryParams" :key="i">
+                        <td class="mono kv-name">{{ p.name }}</td>
+                        <td class="mono kv-value">{{ p.value }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </section>
 
-      <!-- 请求 -->
-      <div v-if="!isWebSocket" v-show="activeTab === 'request'" class="tab-page">
-        <div class="pane-top" :style="{ width: `calc(${leftRatio * 100}% - 3px)` }">
-          <section v-if="queryParams.length > 0" class="card">
-            <div class="card-title">
-              {{ t("Query 参数") }}
-              <span class="count-badge">{{ queryParams.length }}</span>
-            </div>
-            <table class="kv-table">
-              <tbody>
-                <tr v-for="(p, i) in queryParams" :key="i">
-                  <td class="mono kv-name">{{ p.name }}</td>
-                  <td class="mono kv-value">{{ p.value }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </section>
-
-          <section class="card">
-            <div class="card-title">
-              {{ t("请求头") }}
-              <span class="count-badge">{{ headerCount(detail.request.headers) }}</span>
-            </div>
-            <table v-if="detail.request.headers.length > 0" class="kv-table">
-              <tbody>
-                <tr v-for="(h, i) in detail.request.headers" :key="i">
-                  <td class="mono kv-name">{{ h.name }}</td>
-                  <td class="mono kv-value" @contextmenu="headerValueContextMenu">{{ h.value }}</td>
-                </tr>
-              </tbody>
-            </table>
-            <div v-else class="empty-hint">{{ t("无请求头") }}</div>
-          </section>
-        </div>
-
-        <div class="splitter" :title="t('拖动调整区域大小')" @pointerdown="startSplit" />
-
-        <BodyViewer
-          :label="t('请求体')"
-          :body="detail.request.body"
-          :headers="detail.request.headers"
-          side="request"
-          :target="bodyTarget"
-          :revision="bodyRevision"
-        />
-      </div>
-
-      <!-- 响应 -->
-      <div v-if="!isWebSocket" v-show="activeTab === 'response'" class="tab-page">
-        <template v-if="detail.response">
-          <div class="pane-top" :style="{ width: `calc(${leftRatio * 100}% - 3px)` }">
-            <section class="card">
-              <div class="card-title">
-                {{ t("响应头") }}
-                <span class="count-badge">{{ headerCount(detail.response.headers) }}</span>
-                <span class="card-title-extra mono">{{ detail.response.version }}</span>
+                <section class="card">
+                  <div class="card-title">
+                    {{ t("请求头") }}
+                    <span class="count-badge">{{ headerCount(detail.request.headers) }}</span>
+                  </div>
+                  <table v-if="detail.request.headers.length > 0" class="kv-table">
+                    <tbody>
+                      <tr v-for="(h, i) in detail.request.headers" :key="i">
+                        <td class="mono kv-name">{{ h.name }}</td>
+                        <td class="mono kv-value" @contextmenu="headerValueContextMenu">
+                          {{ h.value }}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  <div v-else class="empty-hint">{{ t("无请求头") }}</div>
+                </section>
               </div>
-              <table v-if="detail.response.headers.length > 0" class="kv-table">
-                <tbody>
-                  <tr v-for="(h, i) in detail.response.headers" :key="i">
-                    <td class="mono kv-name">{{ h.name }}</td>
-                    <td class="mono kv-value" @contextmenu="headerValueContextMenu">
-                      {{ h.value }}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-              <div v-else class="empty-hint">{{ t("无响应头") }}</div>
-            </section>
+              <BodyViewer
+                v-else-if="column.kind === 'request-body'"
+                :label="t('请求体')"
+                :body="detail.request.body"
+                :headers="detail.request.headers"
+                side="request"
+                :target="bodyTarget"
+                :revision="bodyRevision"
+              />
+              <div v-else-if="column.kind === 'response-headers'" class="pane-top">
+                <template v-if="detail.response">
+                  <section class="card">
+                    <div class="card-title">
+                      {{ t("响应头") }}
+                      <span class="count-badge">{{ headerCount(detail.response.headers) }}</span>
+                      <span class="card-title-extra mono">{{ detail.response.version }}</span>
+                    </div>
+                    <table v-if="detail.response.headers.length > 0" class="kv-table">
+                      <tbody>
+                        <tr v-for="(h, i) in detail.response.headers" :key="i">
+                          <td class="mono kv-name">{{ h.name }}</td>
+                          <td class="mono kv-value" @contextmenu="headerValueContextMenu">
+                            {{ h.value }}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                    <div v-else class="empty-hint">{{ t("无响应头") }}</div>
+                  </section>
+                </template>
+                <div v-else class="empty-hint">{{ t("暂无响应") }}</div>
+              </div>
+              <template v-else-if="column.kind === 'response-body'">
+                <BodyViewer
+                  v-if="detail.response"
+                  :label="t('响应体')"
+                  :body="detail.response.body"
+                  :headers="detail.response.headers"
+                  side="response"
+                  :target="bodyTarget"
+                  :revision="bodyRevision"
+                />
+                <div v-else class="empty-hint">{{ t("暂无响应") }}</div>
+              </template>
+              <div v-else-if="column.kind === 'interceptors'" class="pane-top">
+                <section
+                  v-for="group in interceptorGroups"
+                  :key="group.title"
+                  class="execution-section"
+                >
+                  <div class="execution-section-title">{{ t(group.title) }}</div>
+                  <article
+                    v-for="execution in group.executions"
+                    :key="execution.execution_id"
+                    class="card execution-card"
+                  >
+                    <div class="execution-head">
+                      <span class="execution-order">#{{ execution.position + 1 }}</span>
+                      <span class="execution-name mono" :title="scriptTitle(execution)">{{
+                        scriptLabel(execution)
+                      }}</span>
+                      <span v-if="execution.origin === 'temporary'" class="execution-origin">{{
+                        t("临时")
+                      }}</span>
+                      <span v-else-if="!execution.completed" class="execution-origin waiting">{{
+                        t("暂停中")
+                      }}</span>
+                      <span class="execution-hash mono">{{
+                        execution.script_hash.slice(0, 12)
+                      }}</span>
+                      <span class="execution-actions">
+                        <button class="execution-open" @click="openExecution(execution)">
+                          {{ t("查看历史脚本") }}
+                        </button>
+                        <button
+                          v-if="execution.has_snapshot"
+                          class="execution-open"
+                          @click="openSnapshot(execution)"
+                        >
+                          {{ t("查看进入拦截器前的快照") }}
+                        </button>
+                      </span>
+                    </div>
+                    <div v-if="execution.error" class="execution-error mono">
+                      {{ execution.error }}
+                    </div>
+                    <div v-if="execution.modifications.length === 0" class="execution-no-change">
+                      {{ t("已执行，未产生修改") }}
+                    </div>
+                    <ul v-else class="mod-list">
+                      <li v-for="(row, i) in modificationRows(execution)" :key="i" class="mod-item">
+                        <span class="mod-badge">{{ modificationLabel(row.mod) }}</span>
+                        <span
+                          class="mod-detail mono"
+                          :class="{ clickable: row.truncated }"
+                          :title="row.truncated ? t('点击查看完整内容') : undefined"
+                          @click="openModDetail(execution, i, row)"
+                          >{{ row.text }}</span
+                        >
+                      </li>
+                    </ul>
+                  </article>
+                </section>
+                <div v-if="interceptorCount === 0" class="empty-hint">
+                  {{ t("无拦截器执行记录") }}
+                </div>
+              </div>
+              <CustomDetailColumn
+                v-else-if="column.kind === 'script' || column.kind === 'groups'"
+                :column="column"
+                :session-id="detail.session_id"
+                :log-id="detail.id"
+                :updated-at="detail.updated_at"
+              />
+            </div>
+            <div
+              v-if="index < currentTab.columns.length - 1"
+              class="splitter"
+              role="separator"
+              aria-orientation="vertical"
+              :title="t('拖动调整区域大小')"
+              @pointerdown="startSplit($event, index)"
+            />
+          </template>
+          <div v-if="currentTab.columns.length === 0" class="empty-hint">
+            {{ t("此 Tab 暂无列，请添加内容") }}
           </div>
-
-          <div class="splitter" :title="t('拖动调整区域大小')" @pointerdown="startSplit" />
-
-          <BodyViewer
-            :label="t('响应体')"
-            :body="detail.response.body"
-            :headers="detail.response.headers"
-            side="response"
-            :target="bodyTarget"
-            :revision="bodyRevision"
-          />
         </template>
-      </div>
-
-      <!-- 拦截器执行记录 -->
-      <div v-if="!isWebSocket" v-show="activeTab === 'modifications'" class="tab-page">
-        <div class="pane-top full">
-          <section v-for="group in interceptorGroups" :key="group.title" class="execution-section">
-            <div class="execution-section-title">{{ t(group.title) }}</div>
-            <article
-              v-for="execution in group.executions"
-              :key="execution.execution_id"
-              class="card execution-card"
-            >
-              <div class="execution-head">
-                <span class="execution-order">#{{ execution.position + 1 }}</span>
-                <span class="execution-name mono" :title="scriptTitle(execution)">{{
-                  scriptLabel(execution)
-                }}</span>
-                <span v-if="execution.origin === 'temporary'" class="execution-origin">{{
-                  t("临时")
-                }}</span>
-                <span v-else-if="!execution.completed" class="execution-origin waiting">{{
-                  t("暂停中")
-                }}</span>
-                <span class="execution-hash mono">{{ execution.script_hash.slice(0, 12) }}</span>
-                <span class="execution-actions">
-                  <button class="execution-open" @click="openExecution(execution)">
-                    {{ t("查看历史脚本") }}
-                  </button>
-                  <button
-                    v-if="execution.has_snapshot"
-                    class="execution-open"
-                    @click="openSnapshot(execution)"
-                  >
-                    {{ t("查看进入拦截器前的快照") }}
-                  </button>
-                </span>
-              </div>
-              <div v-if="execution.error" class="execution-error mono">
-                {{ execution.error }}
-              </div>
-              <div v-if="execution.modifications.length === 0" class="execution-no-change">
-                {{ t("已执行，未产生修改") }}
-              </div>
-              <ul v-else class="mod-list">
-                <li v-for="(row, i) in modificationRows(execution)" :key="i" class="mod-item">
-                  <span class="mod-badge">{{ modificationLabel(row.mod) }}</span>
-                  <span
-                    class="mod-detail mono"
-                    :class="{ clickable: row.truncated }"
-                    :title="row.truncated ? t('点击查看完整内容') : undefined"
-                    @click="openModDetail(execution, i, row)"
-                    >{{ row.text }}</span
-                  >
-                </li>
-              </ul>
-            </article>
-          </section>
-        </div>
+        <div v-else class="empty-hint">{{ t("暂无详情 Tab，请配置布局") }}</div>
       </div>
     </template>
   </div>
@@ -1192,19 +1291,39 @@ function headerCount(headers: HeaderItem[]): string {
   background: var(--bg-active);
 }
 
+.tab-bar > .btn.icon {
+  align-self: center;
+  margin-right: 4px;
+}
+
 /* ---------- Tab 页：信息区 + 分隔条 + Body ---------- */
 
-.tab-page {
+.detail-columns {
   flex: 1;
   min-height: 0;
   display: flex;
-  flex-direction: row;
   padding: 10px;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.detail-columns.splitting {
+  user-select: none;
+}
+.detail-column {
+  min-width: 120px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.detail-column > .empty-hint {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: 0;
 }
 
 .pane-top {
-  flex: none;
+  flex: 1;
   min-width: 0;
   min-height: 0;
   /* 滚动条浮于内容之上，不额外占用布局宽度 */
@@ -1214,17 +1333,13 @@ function headerCount(headers: HeaderItem[]): string {
   gap: 10px;
 }
 
-.pane-top.full {
-  flex: 1;
-  width: auto !important;
-}
-
 .splitter {
   flex: none;
   width: 8px;
   margin: 0 1px;
   cursor: col-resize;
   position: relative;
+  touch-action: none;
 }
 
 .splitter::after {
@@ -1240,76 +1355,19 @@ function headerCount(headers: HeaderItem[]): string {
 }
 
 .splitter:hover::after,
-.splitter:active::after {
+.detail-columns.splitting .splitter::after {
   background: var(--accent);
 }
 
-.card {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-panel);
-  overflow: hidden;
+/* 卡片 / 键值表基础样式在 base.css；这里只补详情页特有的布局。 */
+.pane-top .card {
   flex: none;
 }
 
-.card-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-app);
+.pane-top .card-title {
   position: sticky;
   top: 0;
   z-index: 1;
-}
-
-.card-title-extra {
-  margin-left: auto;
-  font-weight: 400;
-  color: var(--text-faint);
-}
-
-.count-badge {
-  font-size: 10px;
-  font-weight: 500;
-  padding: 0 5px;
-  border-radius: 8px;
-  background: var(--bg-active);
-}
-
-.kv-table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.kv-table tr + tr {
-  border-top: 1px solid var(--border);
-}
-
-.kv-table tr:hover {
-  background: var(--bg-hover);
-}
-
-.kv-table td {
-  padding: 4px 10px;
-  vertical-align: top;
-  font-size: 11px;
-}
-
-.kv-name {
-  color: var(--text);
-  white-space: nowrap;
-  width: 1%;
-  padding-right: 16px;
-}
-
-.kv-value {
-  color: var(--success);
-  word-break: break-all;
 }
 
 /* ---------- 拦截器执行记录 ---------- */

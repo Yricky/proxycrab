@@ -1088,6 +1088,29 @@ upstream exchange to finish.
 
 ## Session views
 
+### Client-local HTTP detail layout
+
+Ordinary HTTP detail tabs in the desktop, management browser and Session share viewer can be
+configured through the tab-bar layout button. The configuration is frontend-only localStorage
+(`proxycrab.detailLayout`), shared by all Sessions in the same client/origin; desktop WebViews and
+different browsers/origins do not synchronize it. There is no management API for this layout, and
+saving or resizing it does not replace the Session table view or modify Session filters, sharing
+configuration or script source. It is not exported in Session configuration bundles.
+
+Tabs have names and ordered columns with positive weights. Adjacent divider drags preserve the
+pair's total weight and leave other columns unchanged. Builtin request metadata, request/response
+bodies, response headers and interceptor history may be mixed or repeated. Custom content references
+existing named column scripts only: one read-only Monaco view with its configured Monaco language,
+or multiple titled name/value table groups in a column. Valid JSON output is formatted without
+overriding the configured language; table groups display original string results.
+
+Only the selected tab reads custom values through the existing `logs/views` endpoint (scoped to the
+log's Session, or the share token), without saving scripts or adding columns to the Session table.
+Missing/failing scripts and absent response/interceptor data remain column-local states; script
+references are not automatically removed from this local layout. Layout storage contains no
+computed values, captured bodies, script source or share tokens. Breakpoint and WebSocket detail
+views retain their separate/default behavior and do not use this configuration.
+
 ### `GET /api/session-view?session_id=3`
 
 Returns configuration only, without resolving or executing redaction scripts. Missing scripts do

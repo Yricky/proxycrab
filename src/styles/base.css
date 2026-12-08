@@ -259,6 +259,73 @@ body {
   padding: var(--space-4);
 }
 
+/* ---------- 卡片 / 键值表（详情页、自定义列共用） ---------- */
+
+.card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+
+.card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-app);
+}
+
+.card-title-extra {
+  margin-left: auto;
+  font-weight: 400;
+  color: var(--text-faint);
+}
+
+.count-badge {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--bg-active);
+}
+
+.kv-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.kv-table tr + tr {
+  border-top: 1px solid var(--border);
+}
+
+.kv-table tr:hover {
+  background: var(--bg-hover);
+}
+
+.kv-table td {
+  padding: 4px 10px;
+  vertical-align: top;
+  font-size: 11px;
+}
+
+.kv-name {
+  color: var(--text);
+  white-space: nowrap;
+  width: 1%;
+  padding-right: 16px;
+}
+
+.kv-value {
+  color: var(--success);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
 /* simple switch */
 .switch {
   position: relative;

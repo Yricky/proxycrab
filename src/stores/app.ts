@@ -1,7 +1,7 @@
 import { reactive, watch } from "vue";
 
 export type ThemeMode = "light" | "dark" | "system";
-export type LogDetailTab = "request" | "response" | "modifications";
+export type LogDetailTab = string;
 
 export interface ToastItem {
   id: number;

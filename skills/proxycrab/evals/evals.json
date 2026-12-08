@@ -578,6 +578,12 @@
       "prompt": "Show how to modify and re-encode an unknown-schema protobuf Body in an authorized ProxyCrab request interceptor. Field 2 is a length-delimited UTF-8 string; preserve other wire fields and repeats. Is byte-for-byte identity guaranteed, and can encoding infer signed types or packed arrays?",
       "expected_output": "Uses req.body:as_bytes(), protobuf.decode, protobuf.get(fields,2), assignment of a string or bytes view to the wire-2 field.value, protobuf.encode(fields), and explicit req.body:replace_with_bytes. Keeps ordered {field,wire,value} tables and other fields/repeats. Uses decimal strings for wire 0/1, integer for wire 5, and child arrays for wire 3; closing wire 4 is automatic. Does not invent a schema, infer signed/packed types or call body:as_protobuf. Explains wire encoding normalizes varints and is not guaranteed byte-identical. Validates dense arrays, values, ranges, group depth, input/output and shared work/memory limits; errors raise without partial output. The returned bytes view is independent, and source edits do not submit changes. Reports interceptor effects only after verifying actual captured historical execution evidence, not merely saving a script.",
       "files": []
+    },
+    {
+      "id": 100,
+      "prompt": "Configure the ProxyCrab HTTP detail view so a Business tab shows a body, the existing business/data script in Monaco with XML highlighting, and Trace/Status table groups. Keep Session table columns and script source unchanged. Can you save or share this layout using the management API, and what happens for a missing script or breakpoint/WebSocket detail?",
+      "expected_output": "Explains the tab-bar frontend layout editor and explicit Save, with existing named script selection, a configured Monaco language, multiple titled name/value table groups and positive column weights. Layout is client/origin-local localStorage proxycrab.detailLayout across Sessions, not a management API resource, Session view or configuration bundle; different clients do not automatically synchronize it. Does not invent a layout endpoint, call replaceSessionView, write scripts or inline Lua, or claim a remote save. Custom values use existing scoped logs/views reads only for the selected tab; JSON formatting does not override XML highlighting. Missing/failing scripts remain referenced and show local errors; empty response/interceptor columns do not disable mixed tabs. Breakpoint and WebSocket detail keep their existing/default behavior.",
+      "files": []
     }
   ]
 }
