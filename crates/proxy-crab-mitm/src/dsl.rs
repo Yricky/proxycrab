@@ -4,6 +4,9 @@ use std::{
     ops::Range,
 };
 
+mod sql;
+pub use sql::SqlFilter;
+
 use fancy_regex::Regex;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -101,7 +104,7 @@ pub fn validate_dsl(source: &str) -> DslValidation {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Expr<T> {
     Atom(T),
     Not(Box<Self>),
@@ -120,7 +123,7 @@ impl<T> Expr<T> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Condition {
     Contains(String),
     Exact(String),
@@ -140,7 +143,7 @@ impl Condition {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct ColumnQuery {
     column: FilterColumn,
     condition: Expr<Condition>,
@@ -189,7 +192,7 @@ fn parse_timestamp(value: &str) -> Result<u64, String> {
         .map_err(|_| "timestamp precedes the Unix epoch".into())
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum QueryAtom {
     Column(ColumnQuery),
     Filter {

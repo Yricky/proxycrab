@@ -796,6 +796,14 @@ time fields also accept `timestamp'YYYY-MM-DD HH:mm:ss GMT±HH:mm'`, parsed to a
 milliseconds. Code/string/custom columns do not support numeric comparisons. API shapes, bounds,
 share scope and persistence rules are unchanged; see the DSL reference for precision and validation.
 
+DSL range queries can apply a bound SQLite prefilter and evaluate only the residual in Rust.
+With redaction, URI stays in Rust but other builtin columns can be pushed down. Redaction is
+prepared before SQL scanning when required; SQL-rejected rows do not execute it or trigger its
+runtime failures. Candidate rows still fail closed on redaction errors. Fully translated expressions
+fetch IDs/outcomes directly. Explicit-ID queries keep their original path; active nonmatching
+`in_progress_ids` are preserved. Request fields and matching semantics stay unchanged. See [SQL pushdown](filter-dsl.md#sql-pushdown-and-query-performance)
+for supported conditions, conservative OR/NOT handling and the bounded extraction fallback.
+
 ### Inline Lua with `POST /api/logs/ids`
 
 The query uses independent `LogFilter` / `LogFilterOption` types. In addition to existing column

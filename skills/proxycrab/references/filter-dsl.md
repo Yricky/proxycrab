@@ -21,7 +21,9 @@ selection does not restrict which columns the expression can match.
 Top-level atoms are column calls, `#filter-script(...)` calls, or builtin numeric comparisons.
 Inside a column call, atoms are string conditions or `error`.
 Both levels support grouping, unary `!`, AND (`&` or `&&`) and OR (`|` or `||`).
-Precedence is NOT > AND > OR; evaluation short-circuits in source order. `&!` means `& !`.
+Precedence is NOT > AND > OR; Rust evaluation short-circuits in source order. Range queries may
+first apply the equivalent or necessary [SQL prefilter](#sql-pushdown-and-query-performance).
+`&!` means `& !`.
 Do not use implicit AND, bare keywords, comments, or nested column calls inside a column call.
 Whitespace outside literals is ignored, including newlines. An empty/whitespace-only DSL matches all.
 
@@ -74,6 +76,41 @@ means `!(@id > 20)` and can combine with existing calls using Boolean grouping.
 String-column operations and legacy filter options remain unchanged. Numeric builtins do not use
 `@id('20')` syntax, and comparisons are unavailable for Code, string columns or custom Lua columns.
 
+## SQL pushdown and query performance
+
+DSL range queries automatically extract bound SQLite predicates; no new API fields or
+Session changes are needed. SQL must admit every record that can satisfy the original DSL. Numeric
+comparisons on ID/times and complete builtin text-column conditions using exact/contains matching
+can be pushed down. Regexes, custom columns and named Lua calls stay in Rust. A column call mixing
+supported and unsupported content atoms stays in Rust as a whole.
+
+Code remains a string in the DSL: only its `ext` atoms are translated to integer/NULL parameters.
+`@code(ext'504')` matches integer 504; `@code(ext'...')` matches NULL. `ext'0504'`, `ext'+504'` and
+nonnumeric literals never match. Code contains/regex matching is not converted to numeric equality.
+SQLite `IS` preserves ordinary negation, including NULL; `!@code(ext'504')` includes no-response rows.
+Text equality uses binary collation and contains uses `instr`, preserving case, literal `%`/`_`
+and embedded NUL characters rather than SQLite's default `LIKE` behavior.
+
+Exact positive AND subtrees are removed from subsequent Rust checks. For example
+`@code(ext'504') & #business/check()` checks only Lua after SQL has matched Code. For mixed OR/NOT,
+extract only a conservative necessary condition and keep the original subtree in Rust:
+`(A & Lua1) | (B & Lua2)` may prefilter with `A | B`, but must not reduce its residual to `Lua1 | Lua2`.
+A fully translated expression uses SQL directly and fetches only IDs/outcomes, not decoded captures.
+Extraction is bounded to 128 AST nodes (including column-content nodes); larger queries fall back
+to the original evaluator, not a validation error. There is no DNF expansion or logical solver.
+
+With read-time redaction, URI predicates stay in Rust; other builtin columns can still be pushed
+down because redaction cannot change their values. Header/Body-dependent custom columns and Lua
+also remain in Rust and see only redacted input. SQL-rejected rows do not execute per-record
+redaction and therefore do not trigger its runtime failures. Redaction compilation is still checked
+before SQL scanning when required; candidate-row failures remain fail-closed. Explicit-ID queries
+keep the original path. All regexes and script references are still prepared before scanning,
+including unreachable branches. Bounds,
+`limit` (matching records, not scan work), ordering, persistence and `in_progress_ids` tracking are
+unchanged; active nonmatching rows in the original scan range remain tracked. Selective filters
+can still scan the database without a useful index. Prefer exact builtin conditions and bounded
+ranges before expensive Lua/body work; pure regex queries do not benefit from this optimization.
+
 ## Cell context menu
 
 The frontend's Use as filter submenu offers exact match, exact exclusion, and each joined with the
@@ -118,8 +155,8 @@ string using the same DSL escaping; operators inside that string are ordinary ar
 `#filter()` and `#filter('')` both pass the empty string. Do not use `reg`, `ext`, `error`, multiple
 arguments, or a Boolean expression as the parameter. Lua receives the exact string through `...`.
 
-Calls are top-level conditions, never nested inside column conditions. Each reached call executes
-in Boolean short-circuit order. Compilation/execution errors and non-Boolean results make the call
+Calls are top-level conditions, never nested inside column conditions. Each reached Rust call
+executes in Boolean short-circuit order; SQL prefilters can reject records before any Lua call. Compilation/execution errors and non-Boolean results make the call
 false, like existing named Lua filters; `!#broken()` therefore matches. Missing script references
 fail query/Session validation, even in an unreachable branch. These are saved-library references,
 not inline Lua source. A column and filter may share a path: `business/id(...)` and

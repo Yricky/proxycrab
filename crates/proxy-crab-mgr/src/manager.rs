@@ -718,6 +718,47 @@ impl MitmManager {
         })
     }
 
+    fn active_ids_in_scan(
+        runtime: &ProxyCrab,
+        session_id: u64,
+        active_ids: &BTreeSet<u64>,
+        bounds: (Option<u64>, Option<u64>),
+        ascending: bool,
+        stop: Option<u64>,
+    ) -> ManagerResult<Vec<u64>> {
+        let ids = active_ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                bounds.0.is_none_or(|min| *id > min)
+                    && bounds.1.is_none_or(|max| *id < max)
+                    && stop.is_none_or(|cursor| {
+                        if ascending {
+                            *id <= cursor
+                        } else {
+                            *id >= cursor
+                        }
+                    })
+            })
+            .collect::<Vec<_>>();
+        let mut result = Vec::new();
+        for ids in ids.chunks(512) {
+            result.extend(
+                runtime
+                    .captures(session_id, ids)
+                    .map_err(map_error)?
+                    .into_iter()
+                    .filter(|item| item.outcome == CaptureOutcome::InProgress)
+                    .map(|item| item.id),
+            );
+        }
+        result.sort_unstable();
+        if !ascending {
+            result.reverse()
+        }
+        Ok(result)
+    }
+
     fn classify_log_id<F>(
         filter: &PreparedFilter,
         item: &CaptureSummary,
@@ -1163,7 +1204,7 @@ impl ProxyCrabManager for MitmManager {
         let max_id = request.max_id;
         let policy = self.read_policy.clone();
         self.run_blocking("log ID", move || {
-            let prepared = Self::prepare_filter(&runtime, &filter)?;
+            let mut prepared = Self::prepare_filter(&runtime, &filter)?;
             let needs_redaction = match &prepared {
                 PreparedFilter::Dsl { query, .. } => {
                     !query.script_names(ScriptKind::Filter).is_empty()
@@ -1183,6 +1224,16 @@ impl ProxyCrabManager for MitmManager {
             } else {
                 None
             };
+            let sql_filter = match &mut prepared {
+                PreparedFilter::Dsl { query, .. } if requested_ids.is_none() && limit > 0 => {
+                    // Redaction can change URI, but not the other builtin columns.
+                    // SQL-rejected rows no longer execute per-record redaction.
+                    query.take_sql_filter(redactor.is_none())
+                }
+                _ => None,
+            };
+            let sql_complete = redactor.is_none()
+                && matches!(&prepared, PreparedFilter::Dsl { query, .. } if query.is_match_all());
             let mut matched_ids =
                 Vec::with_capacity(requested_ids.as_ref().map_or(limit, Vec::len));
             let mut in_progress_ids = Vec::new();
@@ -1215,9 +1266,16 @@ impl ProxyCrabManager for MitmManager {
                 }
             } else if limit == 0 {
                 // A zero limit is useful for validating a filter without scanning logs.
-            } else if matches!(prepared, PreparedFilter::All) {
+            } else if matches!(prepared, PreparedFilter::All) || sql_complete {
                 for (id, outcome) in runtime
-                    .list_capture_id_outcomes_range(session_id, limit, min_id, max_id, ascending)
+                    .list_filtered_capture_id_outcomes_range(
+                        session_id,
+                        limit,
+                        min_id,
+                        max_id,
+                        ascending,
+                        sql_filter.as_ref(),
+                    )
                     .map_err(map_error)?
                 {
                     matched_ids.push(id);
@@ -1230,7 +1288,14 @@ impl ProxyCrabManager for MitmManager {
                 let mut max_id = max_id;
                 'scan: while matched_ids.len() < limit {
                     let page = runtime
-                        .list_captures_range(session_id, SCAN_PAGE_SIZE, min_id, max_id, ascending)
+                        .list_filtered_captures_range(
+                            session_id,
+                            SCAN_PAGE_SIZE,
+                            min_id,
+                            max_id,
+                            ascending,
+                            sql_filter.as_ref(),
+                        )
                         .map_err(map_error)?;
                     if page.is_empty() {
                         break;
@@ -1261,6 +1326,19 @@ impl ProxyCrabManager for MitmManager {
                         max_id = cursor;
                     }
                 }
+            }
+            if sql_filter.is_some() && !active_ids.is_empty() {
+                // SQL omits nonmatching rows, but clients still need active rows
+                // encountered before the original scan would have stopped.
+                let stop = (matched_ids.len() == limit).then(|| *matched_ids.last().unwrap());
+                in_progress_ids = Self::active_ids_in_scan(
+                    &runtime,
+                    session_id,
+                    &active_ids,
+                    (min_id, max_id),
+                    ascending,
+                    stop,
+                )?;
             }
             Ok(LogIdsPayload {
                 matched_ids,
@@ -3483,6 +3561,71 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::BadRequest);
+    }
+
+    #[test]
+    fn sql_prefilter_keeps_active_nonmatches_within_the_original_scan() {
+        let dir = tempdir().unwrap();
+        let runtime = ProxyCrab::open(dir.path(), Arc::new(LogBuffer::default())).unwrap();
+        let session = runtime.create_session(NewSession::default()).unwrap();
+        let store = CaptureStore::open(session.id, runtime.workspace().root()).unwrap();
+        let ids = (0..6)
+            .map(|_| {
+                store
+                    .begin("client", &request("active"), "request")
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        store
+            .complete(
+                ids[2],
+                &ResponseData {
+                    status: 200,
+                    version: "HTTP/1.1".into(),
+                    headers: Default::default(),
+                },
+                &BodySourceType::Original,
+            )
+            .unwrap();
+        let active = ids
+            .iter()
+            .copied()
+            .chain([ids[5] + 1])
+            .collect::<BTreeSet<_>>();
+        for (bounds, ascending, stop, expected) in [
+            (
+                (None, None),
+                false,
+                Some(ids[3]),
+                vec![ids[5], ids[4], ids[3]],
+            ),
+            (
+                (None, None),
+                true,
+                Some(ids[3]),
+                vec![ids[0], ids[1], ids[3]],
+            ),
+            (
+                (Some(ids[0]), Some(ids[5])),
+                false,
+                None,
+                vec![ids[4], ids[3], ids[1]],
+            ),
+            (
+                (None, None),
+                false,
+                None,
+                vec![ids[5], ids[4], ids[3], ids[1], ids[0]],
+            ),
+        ] {
+            assert_eq!(
+                MitmManager::active_ids_in_scan(
+                    &runtime, session.id, &active, bounds, ascending, stop
+                )
+                .unwrap(),
+                expected
+            );
+        }
     }
 
     #[tokio::test]

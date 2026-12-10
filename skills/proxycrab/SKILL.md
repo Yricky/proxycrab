@@ -8,8 +8,7 @@ compatibility: Requires Node.js 18 or newer and access to a running ProxyCrab se
 
 Use the running ProxyCrab desktop application or CLI process as an inspectable HTTP/HTTPS
 debugging environment. Use the documented HTTP API for simple reads and writes; retain scripts
-where they simplify initialization, polling, uploads, or body handling. JavaScript workflows can
-reuse `scripts/lib/common.mjs` for authentication, timeouts, and errors. Output contracts are defined
+where they simplify initialization, polling, uploads, or body handling. Output contracts are defined
 in the [HTTP reference](references/http-api.md#connection-authentication-and-envelopes).
 
 The service listens on every IPv4 interface by default; local Agent scripts still use
@@ -180,6 +179,7 @@ Authority for query grammar and editor behavior.
 
 - [Grammar and precedence](references/filter-dsl.md#grammar-and-precedence)
 - [Builtin numeric comparisons](references/filter-dsl.md#builtin-numeric-comparisons)
+- [SQL pushdown and query performance](references/filter-dsl.md#sql-pushdown-and-query-performance)
 - [Cell context menu](references/filter-dsl.md#cell-context-menu)
 - [Structured editor validation](references/filter-dsl.md#structured-editor-validation)
 - [Named Lua filter calls](references/filter-dsl.md#named-lua-filter-calls)

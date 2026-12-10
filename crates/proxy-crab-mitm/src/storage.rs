@@ -11,13 +11,14 @@ use brotli::Decompressor;
 use flate2::read::{GzDecoder, ZlibDecoder};
 use rusqlite::{
     Connection, OptionalExtension, Row, params,
-    types::{FromSql, FromSqlResult, ValueRef},
+    types::{FromSql, FromSqlResult, Value, ValueRef},
 };
 use tokio::io::AsyncWriteExt;
 use ts_rs::TS;
 
 use crate::{
     asset::AssetStore,
+    dsl::SqlFilter,
     model::{
         BodyPayload, BodySourceType, CaptureDetail, CaptureError, CaptureModifications,
         CaptureOutcome, CaptureSummary, ErrorStage, HeaderValues, InterceptorExecution,
@@ -722,14 +723,25 @@ impl CaptureStore {
         max_id: Option<u64>,
         ascending: bool,
     ) -> Result<Vec<CaptureSummary>> {
+        self.list_filtered_range(limit, min_id, max_id, ascending, None)
+    }
+
+    pub fn list_filtered_range(
+        &self,
+        limit: usize,
+        min_id: Option<u64>,
+        max_id: Option<u64>,
+        ascending: bool,
+        filter: Option<&SqlFilter>,
+    ) -> Result<Vec<CaptureSummary>> {
         self.query_range(
             "id, source, method, uri, req_version, req_headers,
              resp_status, resp_version, resp_headers, outcome, stage,
              error_stage, error_kind, error_message, created_at, updated_at, req_tags",
             limit,
-            min_id,
-            max_id,
+            (min_id, max_id),
             ascending,
+            filter,
             |row| self.summary_from_row(row),
         )
     }
@@ -741,18 +753,34 @@ impl CaptureStore {
         max_id: Option<u64>,
         ascending: bool,
     ) -> Result<Vec<(u64, CaptureOutcome)>> {
-        self.query_range("id, outcome", limit, min_id, max_id, ascending, |row| {
-            Ok((row.get::<_, i64>(0)? as u64, row.get(1)?))
-        })
+        self.list_filtered_id_outcomes_range(limit, min_id, max_id, ascending, None)
+    }
+
+    pub(crate) fn list_filtered_id_outcomes_range(
+        &self,
+        limit: usize,
+        min_id: Option<u64>,
+        max_id: Option<u64>,
+        ascending: bool,
+        filter: Option<&SqlFilter>,
+    ) -> Result<Vec<(u64, CaptureOutcome)>> {
+        self.query_range(
+            "id, outcome",
+            limit,
+            (min_id, max_id),
+            ascending,
+            filter,
+            |row| Ok((row.get::<_, i64>(0)? as u64, row.get(1)?)),
+        )
     }
 
     fn query_range<T>(
         &self,
         columns: &str,
         limit: usize,
-        min_id: Option<u64>,
-        max_id: Option<u64>,
+        (min_id, max_id): (Option<u64>, Option<u64>),
         ascending: bool,
+        filter: Option<&SqlFilter>,
         read_row: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
     ) -> Result<Vec<T>> {
         let bounds = match (min_id, max_id) {
@@ -761,19 +789,25 @@ impl CaptureStore {
             (None, Some(_)) => "WHERE id < ?2",
             (None, None) => "",
         };
+        let mut bounds = bounds.to_owned();
+        let mut parameters = vec![
+            min_id.map_or(Value::Null, |id| Value::Integer(id as i64)),
+            max_id.map_or(Value::Null, |id| Value::Integer(id as i64)),
+            Value::Integer(limit as i64),
+        ];
+        if let Some(filter) = filter {
+            bounds.push_str(if bounds.is_empty() { "WHERE " } else { " AND " });
+            bounds.push('(');
+            bounds.push_str(filter.clause());
+            bounds.push(')');
+            parameters.extend_from_slice(filter.parameters());
+        }
         let order = if ascending { "ASC" } else { "DESC" };
         // LIMIT uses slot 3 in every query so the cursor bindings stay the same.
         let sql = format!("SELECT {columns} FROM captures {bounds} ORDER BY id {order} LIMIT ?3");
         let connection = self.connection()?;
         let mut statement = connection.prepare_cached(&sql)?;
-        let rows = statement.query_map(
-            params![
-                min_id.map(|id| id as i64),
-                max_id.map(|id| id as i64),
-                limit as i64
-            ],
-            read_row,
-        )?;
+        let rows = statement.query_map(rusqlite::params_from_iter(parameters), read_row)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
     }

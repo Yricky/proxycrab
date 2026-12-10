@@ -545,6 +545,18 @@ Compilation/runtime errors and non-Boolean results are false and may be negated;
 fail validation. Column/filter references with the same path remain library-scoped in configuration
 exports, rename handling and deletion cleanup. DSL evaluation respects read-time redaction, including bodies.
 
+DSL range queries extract bound SQLite predicates for builtin numeric comparisons and
+supported text conditions. Code exact literals become canonical integer/NULL comparisons while
+Code remains a string in the language. Exact AND subtrees can be omitted from residual evaluation;
+mixed OR/NOT retains its original Rust subtree. Fully translated queries fetch only IDs/outcomes.
+With redaction, URI predicates stay in Rust while other builtin columns can be pushed down.
+Redaction preparation/compilation still precedes scanning when required. SQL-rejected rows do not
+execute redaction or trigger its runtime failures; candidate-row failures remain fail-closed.
+Explicit-ID queries keep their original path; extraction above 128 AST nodes falls back without
+rejecting the query. Bounds, match limits and active nonmatching
+`in_progress_ids` stay unchanged. See [SQL semantics](../skills/proxycrab/references/filter-dsl.md#sql-pushdown-and-query-performance)
+and [measured query performance](dsl-query-performance.md).
+
 Validation is part of application: Tauri `apply_filter` takes `{sessionId, request}`;
 HTTP uses `PUT /api/sessions/{id}/filter`, and sharing uses token-protected
 `POST /share-api/apply-filter`. Requests use `{filter:{option,input}, dryrun}`;

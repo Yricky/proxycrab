@@ -11,6 +11,7 @@ use crate::{
     breakpoint::BreakpointRegistry,
     bypass::{BypassEntry, BypassStore},
     ca::CertificateAuthority,
+    dsl::SqlFilter,
     error::Error,
     log_buffer::LogBuffer,
     lua::BodyReplacement,
@@ -607,6 +608,34 @@ impl ProxyCrab {
         self.pin_capture_store(session_id)?
             .store
             .list_id_outcomes_range(limit, min_id, max_id, ascending)
+    }
+
+    pub fn list_filtered_captures_range(
+        &self,
+        session_id: u64,
+        limit: usize,
+        min_id: Option<u64>,
+        max_id: Option<u64>,
+        ascending: bool,
+        filter: Option<&SqlFilter>,
+    ) -> Result<Vec<CaptureSummary>> {
+        self.pin_capture_store(session_id)?
+            .store
+            .list_filtered_range(limit, min_id, max_id, ascending, filter)
+    }
+
+    pub fn list_filtered_capture_id_outcomes_range(
+        &self,
+        session_id: u64,
+        limit: usize,
+        min_id: Option<u64>,
+        max_id: Option<u64>,
+        ascending: bool,
+        filter: Option<&SqlFilter>,
+    ) -> Result<Vec<(u64, CaptureOutcome)>> {
+        self.pin_capture_store(session_id)?
+            .store
+            .list_filtered_id_outcomes_range(limit, min_id, max_id, ascending, filter)
     }
 
     pub fn captures(&self, session_id: u64, ids: &[u64]) -> Result<Vec<CaptureSummary>> {

@@ -296,6 +296,89 @@ async fn dsl_queries_are_read_only_and_preserve_old_types() {
 }
 
 #[tokio::test]
+async fn sql_range_queries_match_explicit_id_evaluation_and_pagination() {
+    let f = Fixture::new();
+    f.script("path", "return entry.req.uri.path");
+    let mut db = rusqlite::Connection::open(
+        f.runtime
+            .workspace()
+            .root()
+            .join(format!("sessions/{}/captures.db", f.sid)),
+    )
+    .unwrap();
+    let tx = db.transaction().unwrap();
+    for id in 3..=1302i64 {
+        tx.execute("INSERT INTO captures (id,source,method,uri,req_version,req_headers,resp_status,outcome,stage,created_at,updated_at) VALUES (?1,'client',?2,?3,'HTTP/1.1','{}',?4,'success','completed',?1,?1)", rusqlite::params![
+            id,
+            if id % 3 == 0 { "POST" } else { "GET" },
+            if id % 7 == 0 { "https://example.com/needle" } else { "https://example.com/other" },
+            if id % 5 == 0 { Some(504) } else if id % 11 == 0 { None } else { Some(200) },
+        ]).unwrap();
+    }
+    tx.commit().unwrap();
+    let before = f.runtime.session_view(f.sid).unwrap();
+    let large = std::iter::repeat_n("@method(ext'POST')", 129)
+        .collect::<Vec<_>>()
+        .join(" & ");
+    for source in [
+        "@code(ext'504')",
+        "!@code(ext'504')",
+        "@code(ext'...')",
+        "@code(ext'0504')",
+        "@method(ext'POST') & @code(ext'200')",
+        "@uri('needle') & @method(reg'^POST$')",
+        "(@code(ext'504') & path(ext'/needle')) | (@method(ext'GET') & path(ext'/other'))",
+        "!(@code(ext'504') | path(ext'/needle'))",
+        "@updated_at < 9223372036854775808",
+        "@uri('needle') | path(ext'/other')",
+        large.as_str(),
+    ] {
+        for (min, max) in [
+            (None, None),
+            (Some(10), None),
+            (None, Some(1290)),
+            (Some(10), Some(1290)),
+        ] {
+            let ids = (1..=1302u64)
+                .filter(|id| min.is_none_or(|m| *id > m) && max.is_none_or(|m| *id < m))
+                .collect();
+            let mut explicit = f.query(source);
+            explicit.ids = Some(ids);
+            let mut expected = f.manager.log_ids(explicit).await.unwrap().matched_ids;
+            if min.is_some() && max.is_none() {
+                expected.reverse()
+            }
+            for limit in [0, 1, 7, 600, 10_000] {
+                let mut range = f.query(source);
+                range.min_id = min;
+                range.max_id = max;
+                range.limit = Some(limit);
+                let result = f.manager.log_ids(range).await.unwrap();
+                assert_eq!(
+                    result.matched_ids,
+                    expected.iter().take(limit).copied().collect::<Vec<_>>(),
+                    "{source}, {min:?}/{max:?}, limit={limit}"
+                );
+                assert!(result.in_progress_ids.is_empty());
+            }
+        }
+    }
+    assert!(
+        f.manager
+            .log_ids(f.query("@code(ext'abc') & #missing()"))
+            .await
+            .is_err()
+    );
+    assert!(
+        f.manager
+            .log_ids(f.query("@code(ext'abc') & @uri(reg'[')"))
+            .await
+            .is_err()
+    );
+    assert_eq!(f.runtime.session_view(f.sid).unwrap(), before);
+}
+
+#[tokio::test]
 async fn column_errors_are_explicit_and_boolean_negation_is_ordinary() {
     let f = Fixture::new();
     f.script(

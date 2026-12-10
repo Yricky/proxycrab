@@ -825,6 +825,10 @@ availability. Unloaded fields are nil. URI built-in filtering and URI-only summa
 `req.uri`; `req.headers`, `req.body`, `req.method`, and `resp` are nil. Other built-in filters and
 empty filters do not execute redaction. Custom-column filters and filter scripts operate on the
 redacted input, with bodies loaded only when accessed.
+DSL range queries may prefilter immutable builtin columns in SQL before per-record redaction; URI
+conditions are never pushed down under a redaction policy. SQL-rejected records do not execute
+redaction or trigger its runtime errors. Required policy preparation/compilation still precedes
+scanning, and failures on candidate records remain fail-closed. Explicit-ID reads are unchanged.
 
 HTTP redaction flows whose capture outcome is `in_progress` never load either body: both body
 states remain `unloaded` and `req.body` / `resp.body` are nil. URI and header redaction still runs.

@@ -65,6 +65,16 @@ test("detail layouts are client-local and do not create a management API or Sess
   assert.ok(section.includes("Breakpoint and WebSocket"));
 });
 
+test("DSL SQL optimization documents semantic safeguards and unchanged query contracts", async () => {
+  const dsl = references.find(({ name }) => name === "filter-dsl.md").text;
+  const section = dsl.split("## SQL pushdown and query performance")[1]?.split("\n## ")[0] ?? "";
+  for (const text of ["ext'0504'", "NULL", "128", "in_progress_ids", "explicit-ID", "redaction", "mixed OR", "Code remains a string", "URI predicates", "SQL-rejected", "compilation"]) {
+    assert.ok(section.toLowerCase().includes(text.toLowerCase()), `missing SQL safeguard: ${text}`);
+  }
+  const evals = JSON.parse(await readFile(new URL("evals/evals.json", root), "utf8"));
+  assert.ok(evals.evals.some(({ prompt, expected_output }) => prompt.includes("SQL pushdown") && expected_output.includes("ext'0504'") && expected_output.includes("SQL-rejected")));
+});
+
 test("Skill routes HTTP capture fields to the reference instead of redefining them", () => {
   assert.doesNotMatch(skill, /request_interceptors|response_interceptors|active_netlog/);
   assert.ok(skill.includes("(references/http-api.md#capture-logs)"));

@@ -163,6 +163,7 @@ async fn dsl_uses_redacted_uri_and_custom_column_bodies() {
     for source in [
         "@uri('secret')",
         "@uri('safe') & body-text('secret request')",
+        "@code(ext'200') & @uri('secret')",
     ] {
         assert!(
             reader
@@ -173,17 +174,23 @@ async fn dsl_uses_redacted_uri_and_custom_column_bodies() {
                 .is_empty()
         );
     }
-    assert_eq!(
-        reader
-            .log_ids(f.ids(
-                FilterOption::Dsl,
-                "@uri('safe') & body-text(ext'masked request' & !error)"
-            ))
-            .await
-            .unwrap()
-            .matched_ids,
-        [f.id]
-    );
+    for source in [
+        "@uri('safe') & body-text(ext'masked request' & !error)",
+        "@code(ext'200') & @uri('safe')",
+        "@code(ext'404') | @uri('safe')",
+        "!(@code(ext'404') | @uri('secret'))",
+        "@code(ext'200') & body-text(ext'masked request')",
+    ] {
+        assert_eq!(
+            reader
+                .log_ids(f.ids(FilterOption::Dsl, source))
+                .await
+                .unwrap()
+                .matched_ids,
+            [f.id],
+            "{source}"
+        );
+    }
 
     let failed = Fixture::new("error('redaction failed')").await;
     failed
@@ -203,6 +210,58 @@ async fn dsl_uses_redacted_uri_and_custom_column_bodies() {
             .log_ids(failed.ids(FilterOption::Dsl, "body-text(error)"))
             .await
             .is_err()
+    );
+    for source in [
+        "@code(ext'404') & @uri('safe')",
+        "!(@code(ext'200') | body-text('x'))",
+    ] {
+        // SQL-rejected rows do not execute redaction or trigger its runtime failures.
+        assert!(
+            reader
+                .log_ids(failed.ids(FilterOption::Dsl, source))
+                .await
+                .unwrap()
+                .matched_ids
+                .is_empty()
+        );
+        let mut explicit = failed.ids(FilterOption::Dsl, source);
+        explicit.ids = Some(vec![failed.id]);
+        assert_eq!(
+            reader.log_ids(explicit).await.unwrap_err().code,
+            ErrorCode::RedactionFailed
+        );
+    }
+    for source in [
+        "@code(ext'200') & @uri('safe')",
+        "@code(ext'200') | @uri('safe')",
+        "@code(ext'200') & body-text(error)",
+    ] {
+        assert_eq!(
+            reader
+                .log_ids(failed.ids(FilterOption::Dsl, source))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::RedactionFailed
+        );
+    }
+    let broken = Fixture::new(MASK).await;
+    std::fs::write(
+        broken._dir.path().join("scripts/redaction/mask.lua"),
+        "local =",
+    )
+    .unwrap();
+    let reader = broken
+        .manager
+        .reader(Some("mask"), "/api/logs/ids")
+        .unwrap();
+    assert_eq!(
+        reader
+            .log_ids(broken.ids(FilterOption::Dsl, "@code(ext'404') & @uri('safe')"))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::RedactionFailed
     );
 }
 
