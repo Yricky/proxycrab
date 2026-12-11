@@ -1098,8 +1098,18 @@ upstream exchange to finish.
 
 ### Client-local HTTP detail layout
 
-Ordinary HTTP detail tabs in the desktop, management browser and Session share viewer can be
-configured through the tab-bar layout button. The configuration is frontend-only localStorage
+Ordinary HTTP detail tabs can be configured inline through the main page's tab-bar layout button
+in the desktop and management browser. Independent detail windows and the Session share viewer
+render the saved layout but have no layout editing entry. There is no separate layout window or
+restore-defaults action. Editing replaces real content with each column's configuration; hovering
+a gently wiggling tab opens its name/delete controls above it. Tabs can be reordered, renamed
+(including duplicate names), added, or deleted while retaining at least one. Column insertion
+buttons appear before, between and after the column headers. Column titles contain separate
+drag and delete buttons; the compact 32px content-type row below has square joins to the panel,
+without changing script/language controls. Each column may be configured,
+reordered, resized or deleted; empty tabs are allowed. The checkmark saves and exits, while the
+cross or leaving/closing the detail discards the draft without confirmation. Editing does not
+mount body/custom result viewers or read computed script values. The configuration is frontend-only localStorage
 (`proxycrab.detailLayout`), shared by all Sessions in the same client/origin; desktop WebViews and
 different browsers/origins do not synchronize it. There is no management API for this layout, and
 saving or resizing it does not replace the Session table view or modify Session filters, sharing

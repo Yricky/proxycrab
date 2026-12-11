@@ -10,7 +10,7 @@ import {
 import { defaultDetailTabs } from "../utils/detail-layout";
 import { detailLayoutStore } from "../stores/detail-layout";
 
-const { backend, app, openLayout } = vi.hoisted(() => ({
+const { backend, app, reportError } = vi.hoisted(() => ({
   backend: {
     getLog: vi.fn(),
     getBreakpoint: vi.fn(),
@@ -18,14 +18,13 @@ const { backend, app, openLayout } = vi.hoisted(() => ({
     listColumnScripts: vi.fn(),
   },
   app: { logDetailTab: "request", toast: vi.fn() },
-  openLayout: vi.fn(),
+  reportError: vi.fn(),
 }));
 vi.mock("../api", () => ({ useBackend: () => backend }));
-vi.mock("../stores/app", () => ({ appStore: app, reportError: vi.fn() }));
+vi.mock("../stores/app", () => ({ appStore: app, reportError }));
 vi.mock("../stores/proxy", () => ({ proxyStore: { isNetlogActive: () => false } }));
 vi.mock("../utils/api-changes", () => ({ useBackendChanges: vi.fn(), resourceKinds: () => [] }));
 vi.mock("./launcher", () => ({
-  openDetailLayout: openLayout,
   openBase64: vi.fn(),
   openInterceptorSnapshot: vi.fn(),
   openModificationValue: vi.fn(),
@@ -50,6 +49,11 @@ vi.mock("../components/WebSocketDetail.vue", () => ({
 vi.mock("../components/SegmentedUrl.vue", () => ({ default: { setup: () => () => h("url") } }));
 import LogDetailWindow from "./LogDetailWindow.vue";
 import CustomDetailColumn from "../components/CustomDetailColumn.vue";
+import DetailLayoutEditor from "../components/DetailLayoutEditor.vue";
+compileHostComponent(
+  DetailLayoutEditor,
+  new URL("../components/DetailLayoutEditor.vue", import.meta.url),
+);
 compileHostComponent(LogDetailWindow, new URL("./LogDetailWindow.vue", import.meta.url));
 compileHostComponent(
   CustomDetailColumn,
@@ -96,14 +100,18 @@ beforeEach(() => {
     "window",
     Object.assign(new EventTarget(), { setTimeout, clearTimeout, setInterval, clearInterval }),
   );
-  vi.stubGlobal("document", { hasFocus: () => false });
+  vi.stubGlobal("document", {
+    hasFocus: () => false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  });
 });
 afterEach(() => {
   mounted?.app.unmount();
   mounted = undefined;
   vi.unstubAllGlobals();
 });
-async function mount(props: Record<string, unknown> = { sessionId: 3, logId: 9 }) {
+async function mount(props: Record<string, unknown> = { sessionId: 3, logId: 9, editable: true }) {
   mounted = await mountHost(LogDetailWindow, props);
   await flushHost();
   return mounted;
@@ -160,7 +168,8 @@ test("deleting active tabs falls back and empty layouts keep the config entry", 
   expect(hostText(root)).toContain("暂无详情 Tab");
   const button = hostNodes(root).find((node) => node.props["aria-label"] === "配置详情布局")!;
   button.props.onClick();
-  expect(openLayout).toHaveBeenCalled();
+  expect(view.editing).toBe(true);
+  expect(view.draft).toHaveLength(1);
 });
 
 test("breakpoint detail is isolated from client configuration and retains phase/body targets", async () => {
@@ -169,7 +178,7 @@ test("breakpoint detail is isolated from client configuration and retains phase/
     breakpoint: { id: 4, phase: "response", remaining_ms: 5000 },
     log: log(),
   });
-  const { view, root } = await mount({ breakpointId: 4 });
+  const { view, root } = await mount({ breakpointId: 4, editable: true });
   expect(view.activeTab).toBe("response");
   expect(view.tabs.map((tab: any) => tab.id)).toEqual(["request", "response", "modifications"]);
   expect(hostNodes(root).find((node) => node.tag === "body-viewer")!.props.target).toEqual({
@@ -178,6 +187,121 @@ test("breakpoint detail is isolated from client configuration and retains phase/
   });
   expect(hostNodes(root).some((node) => node.props["aria-label"] === "配置详情布局")).toBe(false);
   expect(detailLayoutStore.tabs).toEqual([]);
+});
+
+test("only inline ordinary HTTP detail exposes layout editing", async () => {
+  const { view, root } = await mount({ sessionId: 3, logId: 9 });
+  expect(hostNodes(root).some((node) => node.props["aria-label"] === "配置详情布局")).toBe(false);
+  view.beginEditing();
+  expect(view.editing).toBe(false);
+});
+
+test("WebSocket detail never exposes inline layout editing", async () => {
+  backend.getLog.mockResolvedValue({
+    ...log(),
+    request: { ...log().request, version: "WebSocket/13" },
+  });
+  const { view, root } = await mount();
+  view.beginEditing();
+  expect(view.editing).toBe(false);
+  expect(hostNodes(root).some((node) => node.props["aria-label"] === "配置详情布局")).toBe(false);
+});
+
+test("editing replaces real content with all column configs and saves an isolated draft", async () => {
+  const { view, root } = await mount();
+  hostNodes(root)
+    .find((node) => node.props["aria-label"] === "配置详情布局")!
+    .props.onClick();
+  await flushHost();
+  expect(view.editing).toBe(true);
+  expect(hostNodes(root).filter((node) => node.tag === "body-viewer")).toHaveLength(0);
+  expect(
+    hostNodes(root).filter((node) => String(node.props.class).includes("dl-panel-head")),
+  ).toHaveLength(2);
+  expect(hostNodes(root).filter((node) => node.props["aria-label"] === "添加列")).toHaveLength(3);
+  expect(hostNodes(root).some((node) => node.props["aria-label"] === "保存详情布局")).toBe(true);
+  expect(hostNodes(root).some((node) => node.props["aria-label"] === "丢弃详情布局更改")).toBe(
+    true,
+  );
+  view.draft[0].name = "草稿";
+  expect(detailLayoutStore.tabs[0]!.name).toBe("请求");
+  view.saveLayout();
+  await flushHost();
+  expect(view.editing).toBe(false);
+  expect(detailLayoutStore.tabs[0]!.name).toBe("草稿");
+  expect(storage).toHaveBeenCalledTimes(1);
+  expect(hostNodes(root).filter((node) => node.tag === "body-viewer")).toHaveLength(1);
+});
+
+test("discard and switching requests leave storage and saved layouts unchanged", async () => {
+  const props = reactive({ sessionId: 3, logId: 9, editable: true });
+  const { view } = await mount(props);
+  view.beginEditing();
+  view.draft[0].name = "不要保存";
+  view.discardLayout();
+  expect(view.editing).toBe(false);
+  expect(detailLayoutStore.tabs).toEqual(defaultDetailTabs());
+  view.beginEditing();
+  view.draft[0].name = "另一个草稿";
+  props.logId = 10;
+  await flushHost();
+  expect(view.editing).toBe(false);
+  expect(detailLayoutStore.tabs).toEqual(defaultDetailTabs());
+  expect(storage).not.toHaveBeenCalled();
+});
+
+test("tab additions, duplicate names, deletion fallback and last-tab protection", async () => {
+  const { view } = await mount();
+  view.beginEditing();
+  view.addTab();
+  expect(view.currentTab.name).toBe("新 Tab");
+  expect(view.currentTab.columns).toEqual([]);
+  view.editableTab.name = "请求";
+  view.saveLayout();
+  expect(detailLayoutStore.tabs.filter((tab) => tab.name === "请求")).toHaveLength(2);
+  view.beginEditing();
+  const id = view.activeTab;
+  view.removeTab(id);
+  expect(view.activeTab).toBe("modifications");
+  view.removeTab("request");
+  view.removeTab("response");
+  view.removeTab("modifications");
+  expect(view.draft).toHaveLength(1);
+  expect(view.activeTab).toBe("modifications");
+  view.saveLayout();
+  expect(detailLayoutStore.tabs).toHaveLength(1);
+});
+
+test("invalid names and storage failures keep editing open without changing saved layouts", async () => {
+  const { view } = await mount();
+  view.beginEditing();
+  view.draft[0].name = "  ";
+  view.saveLayout();
+  expect(reportError).toHaveBeenCalled();
+  expect(storage).not.toHaveBeenCalled();
+  expect(view.editing).toBe(true);
+  view.draft[0].name = "有效名称";
+  storage.mockImplementation(() => {
+    throw new Error("storage unavailable");
+  });
+  view.saveLayout();
+  expect(view.editing).toBe(true);
+  expect(detailLayoutStore.tabs).toEqual(defaultDetailTabs());
+});
+
+test("editing a custom tab config does not mount or evaluate custom content", async () => {
+  detailLayoutStore.tabs[0]!.columns = [
+    { id: "custom", kind: "script", scriptName: "data", language: "json", weight: 1 },
+  ];
+  const { view, root } = await mount();
+  backend.getLogViews.mockClear();
+  view.beginEditing();
+  view.currentTab.columns[0].language = "xml";
+  await flushHost();
+  expect(backend.getLogViews).not.toHaveBeenCalled();
+  expect(hostNodes(root).filter((node) => node.tag === "monaco")).toHaveLength(0);
+  view.discardLayout();
+  expect(detailLayoutStore.tabs[0]!.columns[0]).toMatchObject({ language: "json" });
 });
 
 function dragEvent() {

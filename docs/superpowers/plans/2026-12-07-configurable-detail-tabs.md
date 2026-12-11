@@ -4,7 +4,7 @@
 
 **Goal:** Make ordinary HTTP detail tabs configurable locally, with weighted columns, named-script Monaco views with explicit languages, and multiple table groups per column.
 
-**Architecture:** A frontend-only versioned layout store feeds the existing HTTP detail renderer. A draft-based configuration window saves atomically; named custom columns use existing read-only `getLogViews`, and their script metadata/results refresh through existing backend change notifications. Breakpoint detail retains its default layout and WebSocket detail remains separate. No management routes, Session configuration, inline Lua or cross-client synchronization are added.
+**Architecture:** A frontend-only versioned layout store feeds the existing HTTP detail renderer. A draft-based inline editor in the main page detail saves atomically; named custom columns use existing read-only `getLogViews`, and their script metadata/results refresh through existing backend change notifications. Breakpoint detail retains its default layout and WebSocket detail remains separate. No management routes, Session configuration, inline Lua or cross-client synchronization are added.
 
 **Tech Stack:** Vue 3, TypeScript, Monaco, localStorage, Vitest; existing HTTP/Tauri/share Backend contracts.
 
@@ -17,7 +17,7 @@
 - Script column: an existing script name and a configured Monaco language. Valid JSON output is formatted without overriding that language; other output remains text.
 - Group column: vertically stacked titled groups, each with a name/value table of existing script results.
 - Positive finite weights determine column widths. Dragging an adjacent divider conserves the pair's total weight and leaves other columns unchanged; release saves.
-- Configuration opens from the tab bar, uses a draft, saves explicitly and can restore the three default tabs.
+- Configuration enters inline editing from the main page detail tab bar, uses a draft and saves explicitly with a checkmark; discard/leave exits without confirmation. No independent editor window or restore-defaults action remains.
 - No response/no interceptors/missing or failing scripts are column-local states, not reasons to disable a mixed tab.
 - All Sessions share the same local-client layout. Browser origins and the desktop WebView have independent local storage. No share token, body, computed result or script source is persisted in the layout.
 - Custom views mount only for the selected tab. Changing width/language/group labels/order must not recalculate unchanged script content; changes to capture timestamps, named scripts and redaction invalidate results. Obsolete in-flight responses cannot replace newer state.
@@ -39,7 +39,7 @@ type DetailContent =
 - [x] Persist `{version: 1, tabs}` under `proxycrab.detailLayout`. Accept only validated data, fall back to fresh defaults for unavailable/corrupt storage, and surface explicit save failures. Do not watch every pointer move for storage writes.
 - [x] Verify with `pnpm test:unit src/utils/detail-layout.test.mts src/stores/detail-layout.test.mts` (all pass).
 
-## Task 2: Configuration window and script rendering
+## Task 2: Original configuration window and script rendering (superseded by inline editing)
 
 **Files:** `src/windows/DetailLayoutWindow.vue`, `src/windows/DetailLayoutWindow.test.mts`, `src/components/CustomDetailColumn.vue`, `src/components/CustomDetailColumn.test.mts`, `src/windows/launcher.ts`.
 
@@ -70,7 +70,32 @@ type DetailContent =
 
 No git staging, commit, proxy lifecycle changes or management-state mutation is part of this implementation.
 
-## Verification results
+## Inline editing revision
+
+- [x] Limit editing to `src/AppMain.vue` through an explicit `editable` prop in `src/components/LogDetailPanel.vue`; independent detail windows, Session share, breakpoint and WebSocket views do not expose editing.
+- [x] Keep the draft/save/discard and Tab hover controls in `src/windows/LogDetailWindow.vue`; retain one Tab, allow duplicate names, recover legacy empty layouts on entering edit mode, and discard on request/Session changes or unmount.
+- [x] Replace the original window with `src/components/DetailLayoutEditor.vue`, rendering each column header/configuration in place without bodies/custom values. Add insertion buttons at all boundaries, preserve script/language/groups, and keep resize changes local until save.
+- [x] Share scoped pointer sorting/cleanup through `src/utils/detail-drag.ts`; remove the layout launcher and restore-defaults action.
+- [x] Verify component, sorting, persistence and backend-isolation tests; browser-test hover/focus, insertion, ordering, scrolling, resizing and save/discard; run build, Skill checks and diff checks.
+
+The inline revision was exercised in headless Chromium against an isolated mock Backend: hover/input retention, column and Tab pointer sorting, all insertion boundaries, draft resizing, script/XML selection, two table groups, narrow-panel scrolling, a long Tab strip, new-Tab autofocus, save/reload, last-Tab protection and discard/switch/close all passed with no page errors. Auto-scroll events are processed before opening a new Tab popover. Temporary frontend fixtures were removed; screenshots are `/tmp/proxycrab-inline-edit.png`, `/tmp/proxycrab-inline-view.png` and `/tmp/proxycrab-inline-groups.png`. No live proxy service or native desktop WebView was exercised. The updated Skill evaluation is documented, not agent-benchmarked.
+
+## Drag feedback and selection revision
+
+- [x] Replace the HTTP detail Tab underline with the existing selected background, retaining accent text in all main/independent/share detail renderers.
+- [x] Change `src/utils/detail-drag.ts` to preserve order during movement, render inert floating previews and insertion markers, and commit the insertion slot only on a valid release. Reuse the main list's edge-scroll timing; filter nested scopes and clip to scrollable ancestors.
+- [x] Bind source highlights for Tabs, columns, groups and group scripts; cancel on Escape, pointer cancellation, blur, out-of-scope release, Tab/list/source changes and unmount. Keep width resizing live and keep draft save semantics unchanged.
+- [x] Verify preview/commit/cancel/auto-scroll/cleanup unit tests, four-scope browser interactions and selected backgrounds; run full unit/build/Skill checks and remove temporary fixtures.
+
+Verification: `pnpm test:unit` passed 440 tests in 56 files; `pnpm build` passed with the existing large-chunk warning; `node --test skills/proxycrab/scripts/*.test.mjs` passed 45 tests. Chromium verified all four sorting scopes with stationary items and source/preview/marker feedback, release-only changes, Escape/outside/Tab-change cancellation, horizontal tab/column and vertical panel auto-scroll, saved group/script order and non-editable detail appearance, with no page errors. Temporary frontend fixtures were removed; screenshots are `/tmp/proxycrab-tab-drag.png`, `/tmp/proxycrab-column-drag.png` and `/tmp/proxycrab-group-drag.png`. Existing staged work was preserved. No live proxy service or native WebView was tested.
+
+## Compact column header revision
+
+- [x] Move column deletion into the title as a separate button, preserving the title drag target without nested buttons. Compact only the content-type row to 32px, remove its internal top corners and retain outer/input corners and script/language control sizing.
+- [x] Chromium verified row/control dimensions, flat internal joins, type selection, title dragging and independent deletion with no page errors. The isolated fixture was removed; screenshot: `/tmp/proxycrab-detail-compact.png`.
+- [x] Run unit/build/Skill checks and verify the diff without changing existing staged work: 441 unit tests and 45 Skill checks passed; build passed with the existing large-chunk warning; formatting and diff checks passed.
+
+## Original verification results
 
 - `pnpm test:unit`: 55 files, 422 tests passed.
 - `pnpm build`: passed (existing large-chunk warning remains).

@@ -1,6 +1,7 @@
 export default {
-  详情布局: "Detail layout",
   配置详情布局: "Configure detail layout",
+  保存详情布局: "Save detail layout",
+  丢弃详情布局更改: "Discard detail layout changes",
   "Query 参数和请求头": "Query parameters and request headers",
   "自定义列（Monaco）": "Custom column (Monaco)",
   "自定义列分组（Table）": "Custom column groups (Table)",
@@ -10,16 +11,8 @@ export default {
   新分组: "New group",
   "请填写 Tab、分组名称和列脚本": "Enter tab/group names and column scripts",
   覆盖: "Overwrite",
-  覆盖布局配置: "Overwrite layout configuration",
-  "布局已在其他窗口修改，是否用当前配置覆盖？":
-    "The layout changed in another window. Overwrite it with this configuration?",
   详情布局已保存: "Detail layout saved",
   保存详情布局失败: "Failed to save detail layout",
-  "详情布局包含未保存更改，确定放弃吗？": "The detail layout has unsaved changes. Discard them?",
-  "本客户端所有 Session 共用；不修改服务端配置":
-    "Shared by all Sessions in this client; server configuration is unchanged",
-  "布局已在其他窗口修改，保存时需确认覆盖":
-    "The layout changed in another window; saving requires overwrite confirmation",
   "删除 Tab": "Delete tab",
   "添加 Tab": "Add tab",
   "Tab 名称": "Tab name",
@@ -32,9 +25,7 @@ export default {
   添加脚本: "Add script",
   添加分组: "Add group",
   "此 Tab 暂无列，请添加内容": "This tab has no columns; add content",
-  "添加或选择一个 Tab 来配置详情布局": "Add or select a tab to configure its detail layout",
   "此 Tab 暂无列": "This tab has no columns",
-  "拖动分隔条改宽度，拖动列改顺序": "Drag dividers to resize, drag columns to reorder",
   拖动调整列宽: "Drag to resize columns",
   "Query + 请求头": "Query + request headers",
   "内置渲染：Query 参数与请求头表格": "Built-in: query parameter and request header tables",

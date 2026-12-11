@@ -291,6 +291,7 @@ const guideLines = computed(() =>
           />
         </template>
         <LogDetailPanel
+          editable
           :session-id="logs.sessionId"
           :log-id="panelLogId"
           @close="panelLogId = null"

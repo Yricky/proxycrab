@@ -6,7 +6,7 @@ import { clamp } from "../utils/log-canvas";
 import { t } from "../i18n";
 import { Io5Close, Io5OpenOutline } from "vue-icons-plus/io5";
 
-const props = defineProps<{ sessionId: number | null; logId: number | null }>();
+const props = defineProps<{ sessionId: number | null; logId: number | null; editable?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 
 const MIN_PANEL_HEIGHT = 160;
@@ -93,9 +93,10 @@ onBeforeUnmount(() => resizeObserver?.disconnect());
         </button>
       </header>
       <LogDetailWindow
-        :key="logId"
+        :key="`${sessionId}-${logId}`"
         :session-id="sessionId"
         :log-id="logId"
+        :editable="editable"
         class="ldp-body"
       />
     </template>

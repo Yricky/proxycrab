@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useBackend } from "../api";
 import { t } from "../i18n";
 import { scriptLabel, scriptTitle } from "../utils/script-label";
@@ -11,7 +11,16 @@ import type { Modification } from "../api/generated/Modification";
 import { BackendError } from "../api/backend-error";
 import { appStore, reportError, type LogDetailTab } from "../stores/app";
 import { detailLayoutStore } from "../stores/detail-layout";
-import { defaultDetailTabs, resizeDetailPair } from "../utils/detail-layout";
+import {
+  copyDetailTabs,
+  defaultDetailTabs,
+  detailLayoutId,
+  parseDetailTabs,
+  resizeDetailPair,
+  type DetailTab,
+} from "../utils/detail-layout";
+import { useDetailDrag } from "../utils/detail-drag";
+import DetailLayoutEditor from "../components/DetailLayoutEditor.vue";
 import CustomDetailColumn from "../components/CustomDetailColumn.vue";
 import { proxyStore } from "../stores/proxy";
 import { isInactiveInProgress } from "../utils/capture-outcome";
@@ -19,6 +28,9 @@ import MonacoEditor from "../components/MonacoEditor.vue";
 import BodyViewer from "../components/BodyViewer.vue";
 import WebSocketDetail from "../components/WebSocketDetail.vue";
 import {
+  Io5Add,
+  Io5Close,
+  Io5Trash,
   Io5Checkmark,
   Io5ChevronDown,
   Io5Copy,
@@ -27,7 +39,6 @@ import {
 } from "vue-icons-plus/io5";
 import {
   openBase64,
-  openDetailLayout,
   openInterceptorSnapshot,
   openModificationValue,
   openReadonlyViewer,
@@ -46,6 +57,8 @@ const props = defineProps<{
   sessionId?: number;
   logId?: number;
   breakpointId?: number;
+  /** Only the main page's inline detail panel can edit the local layout. */
+  editable?: boolean;
 }>();
 
 const backend = useBackend();
@@ -291,9 +304,13 @@ const interceptorCount = computed(() =>
 );
 
 const configurable = computed(() => props.breakpointId === undefined);
+const canEdit = computed(() => props.editable === true && configurable.value && !isWebSocket.value);
+const editing = ref(false);
+const draft = ref<DetailTab[]>([]);
+let savedActiveTab = activeTab.value;
 const breakpointTabs = ref(defaultDetailTabs());
 const layouts = computed(() =>
-  configurable.value ? detailLayoutStore.tabs : breakpointTabs.value,
+  editing.value ? draft.value : configurable.value ? detailLayoutStore.tabs : breakpointTabs.value,
 );
 const tabs = computed(() =>
   layouts.value.map((tab) => ({
@@ -316,10 +333,11 @@ const tabs = computed(() =>
   })),
 );
 const currentTab = computed(() => tabs.value.find((tab) => tab.id === activeTab.value));
+const editableTab = computed(() => draft.value.find((tab) => tab.id === activeTab.value));
 
 function selectTab(tab: LogDetailTab): void {
   activeTab.value = tab;
-  if (configurable.value) appStore.logDetailTab = tab;
+  if (configurable.value && !editing.value) appStore.logDetailTab = tab;
 }
 
 watch(
@@ -332,6 +350,136 @@ watch(
   },
   { immediate: true },
 );
+
+// ---------- Inline layout editing: changes never reach the shared store before save ----------
+const tabBar = ref<HTMLElement | null>(null);
+const tabPopover = ref<HTMLElement | null>(null);
+const tabNameInput = ref<HTMLInputElement | null>(null);
+const hoveredTabId = ref<string | null>(null);
+const hoveredTab = computed(() => draft.value.find((tab) => tab.id === hoveredTabId.value));
+const popoverPosition = ref({ left: "0px", top: "0px" });
+const { dragging, isDragSource, startDrag, suppressClick, resetClick, cancelDrag } =
+  useDetailDrag();
+function startTabDrag(event: PointerEvent, index: number): void {
+  if (!editing.value) return;
+  startDrag(event, draft.value, index, 5);
+}
+let hoverTimer: number | undefined;
+let closeTimer: number | undefined;
+let tabHoverId: string | null = null;
+let popupHovered = false;
+let popupFocused = false;
+function closeTabPopover(): void {
+  window.clearTimeout(hoverTimer);
+  window.clearTimeout(closeTimer);
+  hoveredTabId.value = null;
+  popupHovered = popupFocused = false;
+}
+function openTabPopover(id: string, anchor: HTMLElement): void {
+  closeTabPopover();
+  const rect = anchor.getBoundingClientRect();
+  popoverPosition.value = {
+    left: `${Math.max(8, Math.min(rect.left, window.innerWidth - 268))}px`,
+    top: `${rect.top - 6}px`,
+  };
+  hoveredTabId.value = id;
+}
+function hoverTab(event: MouseEvent, id: string): void {
+  if (!editing.value || dragging.value) return;
+  tabHoverId = id;
+  window.clearTimeout(hoverTimer);
+  window.clearTimeout(closeTimer);
+  const anchor = event.currentTarget as HTMLElement;
+  hoverTimer = window.setTimeout(() => openTabPopover(id, anchor), 180);
+}
+function schedulePopoverClose(): void {
+  window.clearTimeout(hoverTimer);
+  window.clearTimeout(closeTimer);
+  closeTimer = window.setTimeout(() => {
+    if (!popupHovered && !popupFocused && tabHoverId !== hoveredTabId.value) closeTabPopover();
+  }, 160);
+}
+function leaveTab(): void {
+  tabHoverId = null;
+  schedulePopoverClose();
+}
+function focusPopover(event: FocusEvent): void {
+  popupFocused = tabPopover.value?.contains(event.relatedTarget as Node) ?? false;
+  schedulePopoverClose();
+}
+function beginEditing(): void {
+  if (!canEdit.value) return;
+  cancelSplit?.();
+  savedActiveTab = activeTab.value;
+  draft.value = copyDetailTabs(detailLayoutStore.tabs);
+  if (!draft.value.length)
+    draft.value.push({ id: detailLayoutId(), name: t("新 Tab"), columns: [] });
+  editing.value = true;
+}
+function discardLayout(): void {
+  cancelDrag();
+  closeTabPopover();
+  editing.value = false;
+  draft.value = [];
+  activeTab.value = detailLayoutStore.tabs.some((tab) => tab.id === savedActiveTab)
+    ? savedActiveTab
+    : (detailLayoutStore.tabs[0]?.id ?? "");
+}
+function saveLayout(): void {
+  const parsed = parseDetailTabs(draft.value);
+  if (!parsed?.length) {
+    reportError(t("请填写 Tab、分组名称和列脚本"));
+    return;
+  }
+  try {
+    detailLayoutStore.save(parsed);
+    appStore.logDetailTab = activeTab.value;
+    closeTabPopover();
+    cancelDrag();
+    editing.value = false;
+    draft.value = [];
+    appStore.toast(t("详情布局已保存"), "success");
+  } catch (error) {
+    reportError(error, t("保存详情布局失败"));
+  }
+}
+function addTab(): void {
+  const tab = { id: detailLayoutId(), name: t("新 Tab"), columns: [] };
+  draft.value.push(tab);
+  activeTab.value = tab.id;
+  void nextTick(() => {
+    const anchor = tabBar.value?.querySelector?.<HTMLElement>(`[data-tab-id="${tab.id}"]`);
+    if (anchor) {
+      anchor.scrollIntoView({ block: "nearest", inline: "nearest" });
+      // Scroll events close old popovers before the next frame opens the new one.
+      window.requestAnimationFrame(() => {
+        if (!editing.value || activeTab.value !== tab.id || !anchor.isConnected) return;
+        openTabPopover(tab.id, anchor);
+        void nextTick(() => {
+          tabNameInput.value?.focus({ preventScroll: true });
+          tabNameInput.value?.select();
+        });
+      });
+    }
+  });
+}
+function removeTab(id: string): void {
+  if (draft.value.length <= 1) return;
+  const index = draft.value.findIndex((tab) => tab.id === id);
+  if (index < 0) return;
+  draft.value.splice(index, 1);
+  if (id === activeTab.value)
+    activeTab.value = draft.value[Math.min(index, draft.value.length - 1)]!.id;
+  closeTabPopover();
+}
+watch(activeTab, cancelDrag, { flush: "sync" });
+watch(dragging, (moving) => {
+  if (moving) closeTabPopover();
+});
+watch([() => props.sessionId, () => props.logId, canEdit], () => {
+  if (editing.value) discardLayout();
+});
+onBeforeUnmount(closeTabPopover);
 
 const bodyTarget = computed<BodyTarget>(() => {
   if (breakpoint.value && props.breakpointId !== undefined) {
@@ -771,29 +919,104 @@ function headerCount(headers: HeaderItem[]): string {
       </section>
 
       <!-- Configuration-driven HTTP tabs; WebSocket remains separate. -->
-      <nav v-if="!isWebSocket" class="tab-bar">
-        <button
-          v-for="tab in tabs"
-          :key="tab.id"
-          class="tab-btn"
-          :class="{ active: activeTab === tab.id }"
-          :disabled="tab.disabled"
-          @click="selectTab(tab.id)"
+      <nav
+        v-if="!isWebSocket"
+        class="tab-bar"
+        :class="{ editing }"
+        @pointerdown.capture="resetClick"
+        @click.capture="suppressClick"
+      >
+        <div
+          ref="tabBar"
+          class="tab-list"
+          data-drag-scope
+          data-drag-axis="x"
+          @scroll="closeTabPopover"
         >
-          {{ tab.label }}<span v-if="tab.count" class="tab-count">{{ tab.count }}</span>
-        </button>
+          <button
+            v-for="(tab, index) in tabs"
+            :key="tab.id"
+            class="tab-btn"
+            :class="{
+              active: activeTab === tab.id,
+              paused: hoveredTabId === tab.id || isDragSource(draft, index),
+              'detail-drag-source': isDragSource(draft, index),
+            }"
+            :data-tab-id="tab.id"
+            :data-drag-index="index"
+            :disabled="tab.disabled"
+            @click="selectTab(tab.id)"
+            @pointerdown="startTabDrag($event, index)"
+            @mouseenter="hoverTab($event, tab.id)"
+            @mouseleave="leaveTab"
+          >
+            <span class="tab-name">{{ tab.label }}</span
+            ><span v-if="tab.count" class="tab-count">{{ tab.count }}</span>
+          </button>
+          <button
+            v-if="editing"
+            class="btn icon"
+            :title="t('添加 Tab')"
+            :aria-label="t('添加 Tab')"
+            @click="addTab"
+          >
+            <Io5Add :size="14" />
+          </button>
+        </div>
         <span class="summary-spacer" />
         <button
-          v-if="configurable"
+          v-if="canEdit"
           class="btn icon"
-          :title="t('配置详情布局')"
-          :aria-label="t('配置详情布局')"
-          @click="openDetailLayout"
+          :title="editing ? t('保存详情布局') : t('配置详情布局')"
+          :aria-label="editing ? t('保存详情布局') : t('配置详情布局')"
+          @click="editing ? saveLayout() : beginEditing()"
         >
-          <Io5OptionsOutline :size="14" />
+          <Io5Checkmark v-if="editing" :size="14" />
+          <Io5OptionsOutline v-else :size="14" />
+        </button>
+        <button
+          v-if="editing"
+          class="btn icon"
+          :title="t('丢弃详情布局更改')"
+          :aria-label="t('丢弃详情布局更改')"
+          @click="discardLayout"
+        >
+          <Io5Close :size="14" />
         </button>
       </nav>
-      <div v-if="!isWebSocket" class="detail-columns" :class="{ splitting }">
+      <div
+        v-if="editing && hoveredTab"
+        ref="tabPopover"
+        class="tab-popover"
+        :style="popoverPosition"
+        role="dialog"
+        :aria-label="t('Tab 名称')"
+        @mouseenter="popupHovered = true"
+        @mouseleave="
+          popupHovered = false;
+          schedulePopoverClose();
+        "
+        @focusin="popupFocused = true"
+        @focusout="focusPopover"
+      >
+        <input
+          ref="tabNameInput"
+          v-model="hoveredTab.name"
+          class="input"
+          :aria-label="t('Tab 名称')"
+        />
+        <button
+          class="btn icon danger"
+          :disabled="draft.length <= 1"
+          :title="t('删除 Tab')"
+          :aria-label="t('删除 Tab')"
+          @click="removeTab(hoveredTab.id)"
+        >
+          <Io5Trash :size="14" />
+        </button>
+      </div>
+      <DetailLayoutEditor v-if="editing && editableTab" :key="editableTab.id" :tab="editableTab" />
+      <div v-else-if="!isWebSocket" class="detail-columns" :class="{ splitting }">
         <template v-if="currentTab">
           <template v-for="(column, index) in currentTab.columns" :key="column.id">
             <div class="detail-column" :style="{ flex: column.weight }">
@@ -1266,22 +1489,72 @@ function headerCount(headers: HeaderItem[]): string {
 .tab-btn.active {
   color: var(--accent);
   font-weight: 600;
-}
-
-.tab-btn.active::after {
-  content: "";
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: -1px;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--accent);
+  background: var(--bg-selected);
 }
 
 .tab-btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+.tab-list {
+  min-width: 0;
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tab-list > .btn.icon {
+  flex: none;
+  align-self: center;
+}
+.tab-btn {
+  flex: none;
+}
+.editing .tab-btn {
+  cursor: grab;
+  touch-action: none;
+}
+.editing .tab-name {
+  display: inline-block;
+  animation: tab-wiggle 0.28s ease-in-out infinite alternate;
+}
+.editing .tab-btn:nth-child(even) .tab-name {
+  animation-delay: -0.14s;
+}
+.editing .tab-btn:hover .tab-name,
+.editing .tab-btn.paused .tab-name {
+  animation-play-state: paused;
+}
+@keyframes tab-wiggle {
+  from {
+    transform: rotate(-1.5deg);
+  }
+  to {
+    transform: rotate(1.5deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .editing .tab-name {
+    animation: none;
+  }
+}
+.tab-popover {
+  position: fixed;
+  z-index: 100006;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  width: 260px;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popup);
+  transform: translateY(-100%);
+}
+.tab-popover .input {
+  flex: 1;
+  min-width: 0;
 }
 
 .tab-count {

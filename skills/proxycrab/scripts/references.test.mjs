@@ -63,6 +63,13 @@ test("detail layouts are client-local and do not create a management API or Sess
   assert.ok(section.includes("existing named column scripts"));
   assert.ok(section.includes("does not replace the Session table view"));
   assert.ok(section.includes("Breakpoint and WebSocket"));
+  assert.ok(section.includes("main page's tab-bar"));
+  assert.ok(section.includes("no layout editing entry"));
+  assert.ok(section.includes("checkmark saves and exits"));
+  assert.ok(section.includes("discards the draft without confirmation"));
+  assert.ok(section.includes("retaining at least one"));
+  assert.ok(section.includes("separate\ndrag and delete buttons"));
+  assert.ok(section.includes("compact 32px content-type row"));
 });
 
 test("DSL SQL optimization documents semantic safeguards and unchanged query contracts", async () => {

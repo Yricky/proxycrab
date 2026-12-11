@@ -326,6 +326,33 @@ body {
   word-break: break-all;
 }
 
+/* Shared detail-layout drag feedback; overlays never intercept pointer hits. */
+.detail-drag-source {
+  background: var(--bg-selected) !important;
+  box-shadow: inset 0 0 0 1px var(--accent);
+  user-select: none;
+}
+.detail-drag-preview,
+.detail-drag-marker {
+  position: fixed !important;
+  z-index: 100010;
+  pointer-events: none;
+  margin: 0;
+}
+.detail-drag-preview {
+  background: var(--bg-elevated) !important;
+  color: var(--text);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-popup);
+  opacity: 0.9;
+  overflow: hidden;
+  user-select: none;
+}
+.detail-drag-marker {
+  background: var(--accent);
+}
+
 /* simple switch */
 .switch {
   position: relative;
