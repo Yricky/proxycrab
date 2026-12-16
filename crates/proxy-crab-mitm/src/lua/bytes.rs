@@ -223,6 +223,20 @@ impl BytesView {
         )
     }
 
+    pub(super) fn strings(
+        lua: &Lua,
+        strings: impl Iterator<Item = LuaString> + Clone,
+    ) -> mlua::Result<Self> {
+        Self::pieces(
+            lua,
+            strings.map(|value| Piece {
+                start: 0,
+                len: value.as_bytes().len(),
+                backing: Backing::String(value),
+            }),
+        )
+    }
+
     pub fn input(lua: &Lua, value: Value) -> mlua::Result<Self> {
         match value {
             Value::String(text) => Self::string(lua, text),

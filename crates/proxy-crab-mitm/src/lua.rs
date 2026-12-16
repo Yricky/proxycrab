@@ -27,8 +27,17 @@ use crate::{
     storage::{BodySide, BodySource, BodySourceData},
 };
 
+mod body_encoding;
+#[cfg(test)]
+mod body_encoding_tests;
 mod bytes;
 mod codec;
+mod compression;
+#[cfg(test)]
+mod compression_tests;
+mod crypto;
+#[cfg(test)]
+mod crypto_tests;
 mod protobuf;
 pub mod redaction;
 pub(crate) mod websocket;
@@ -485,6 +494,8 @@ fn safe_lua() -> Result<(Lua, codec::JsonWarningState)> {
     bytes::install(&lua)?;
     let warnings = codec::install(&lua)?;
     protobuf::install(&lua)?;
+    crypto::install(&lua)?;
+    compression::install(&lua)?;
     Ok((lua, warnings))
 }
 
@@ -529,6 +540,7 @@ struct CaptureBodyAccessInner {
     response: OnceLock<CachedBody>,
     request_bytes: OnceLock<Result<Option<bytes::Source>, String>>,
     response_bytes: OnceLock<Result<Option<bytes::Source>, String>>,
+    original: [OnceLock<Result<Option<BodySource>, String>>; 2],
     strict_text: bool,
     failed: AtomicBool,
 }
@@ -552,6 +564,7 @@ impl CaptureBodyAccess {
             response: OnceLock::new(),
             request_bytes: OnceLock::new(),
             response_bytes: OnceLock::new(),
+            original: [OnceLock::new(), OnceLock::new()],
             strict_text: false,
             failed: AtomicBool::new(false),
         }))
@@ -576,7 +589,7 @@ impl CaptureBodyAccess {
                 };
                 resolver(side)
                     .map_err(|error| error.to_string())?
-                    .map(bytes::Source::body)
+                    .map(|source| body_encoding::apply(source, None).and_then(bytes::Source::body))
                     .transpose()
                     .map_err(|error| error.to_string())
             })
@@ -600,20 +613,112 @@ impl CaptureBodyAccess {
                 let Some(source) = resolver(side).map_err(|error| error.to_string())? else {
                     return Ok(None);
                 };
-                let source = if self.0.strict_text {
-                    redaction::strict_source(source).map_err(|error| {
-                        self.0.failed.store(true, Ordering::Relaxed);
+                body_encoding::apply(source, None)
+                    .and_then(|source| self.read_text_source(source))
+                    .map_err(|error| {
+                        if self.0.strict_text {
+                            self.0.failed.store(true, Ordering::Relaxed);
+                        }
                         error.to_string()
-                    })?
-                } else {
-                    source
-                };
-                read_text_body_source(source)
-                    .map(|bytes| bytes.map(Arc::from))
-                    .map_err(|error| error.to_string())
+                    })
             })
             .clone()
             .map_err(LuaError::runtime)
+    }
+
+    fn read_text_source(&self, source: BodySource) -> mlua::Result<Option<Arc<[u8]>>> {
+        let result = (|| {
+            let source = if self.0.strict_text {
+                redaction::strict_source(source).map_err(LuaError::external)?
+            } else {
+                source
+            };
+            read_text_body_source(source).map(|bytes| bytes.map(Arc::from))
+        })();
+        if result.is_err() && self.0.strict_text {
+            self.0.failed.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+
+    fn override_source(
+        &self,
+        side: BodySide,
+        encoding: &[String],
+    ) -> mlua::Result<Option<BodySource>> {
+        let Some(resolver) = &self.0.resolver else {
+            return Ok(None);
+        };
+        let source = if self.0.strict_text {
+            let index = match side {
+                BodySide::Request => 0,
+                BodySide::Response => 1,
+            };
+            self.0.original[index]
+                .get_or_init(|| {
+                    let source = resolver(side).map_err(|error| error.to_string())?;
+                    source
+                        .map(|mut source| {
+                            if let BodySourceData::File(path) = &source.data {
+                                let mut input = File::open(path)?.take(source.stored_size);
+                                let mut file = tempfile::NamedTempFile::new()?;
+                                std::io::copy(&mut input, &mut file)?;
+                                source.data =
+                                    BodySourceData::TemporaryFile(Arc::new(file.into_temp_path()));
+                            }
+                            Ok::<_, std::io::Error>(source)
+                        })
+                        .transpose()
+                        .map_err(|error| error.to_string())
+                })
+                .clone()
+                .map_err(LuaError::runtime)?
+        } else {
+            resolver(side).map_err(LuaError::external)?
+        };
+        source
+            .map(|source| body_encoding::apply(source, Some(encoding)))
+            .transpose()
+    }
+
+    fn encoded_bytes_source(
+        &self,
+        side: BodySide,
+        encoding: Option<&[String]>,
+    ) -> mlua::Result<Option<bytes::Source>> {
+        let Some(encoding) = encoding else {
+            return self.bytes_source(side);
+        };
+        let result = (|| {
+            let Some(source) = self.override_source(side, encoding)? else {
+                return Ok(None);
+            };
+            bytes::Source::body(source).map(Some)
+        })();
+        if result.is_err() {
+            self.0.failed.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+
+    fn encoded_text_bytes(
+        &self,
+        side: BodySide,
+        encoding: Option<&[String]>,
+    ) -> mlua::Result<Option<Arc<[u8]>>> {
+        let Some(encoding) = encoding else {
+            return self.text_bytes(side);
+        };
+        let result = self.override_source(side, encoding).and_then(|source| {
+            source
+                .map(|source| self.read_text_source(source))
+                .transpose()
+                .map(Option::flatten)
+        });
+        if result.is_err() && self.0.strict_text {
+            self.0.failed.store(true, Ordering::Relaxed);
+        }
+        result
     }
 }
 
@@ -696,14 +801,19 @@ struct ReadBody {
 
 impl UserData for ReadBody {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("as_bytes", |lua, this, ()| {
+        methods.add_method("as_bytes", |lua, this, encoding: Value| {
+            let encoding = body_encoding::argument(lua, encoding)?;
             this.access
-                .bytes_source(this.side)?
+                .encoded_bytes_source(this.side, encoding.as_deref())?
                 .map(|source| source.view(lua))
                 .transpose()
         });
-        methods.add_method("as_string", |lua, this, ()| {
-            let Some(bytes) = this.access.text_bytes(this.side)? else {
+        methods.add_method("as_string", |lua, this, encoding: Value| {
+            let encoding = body_encoding::argument(lua, encoding)?;
+            let Some(bytes) = this
+                .access
+                .encoded_text_bytes(this.side, encoding.as_deref())?
+            else {
                 return Ok(Value::Nil);
             };
             match std::str::from_utf8(&bytes) {
@@ -711,8 +821,12 @@ impl UserData for ReadBody {
                 Err(_) => Ok(Value::Nil),
             }
         });
-        methods.add_method("as_json", |lua, this, ()| {
-            let Some(bytes) = this.access.text_bytes(this.side)? else {
+        methods.add_method("as_json", |lua, this, encoding: Value| {
+            let encoding = body_encoding::argument(lua, encoding)?;
+            let Some(bytes) = this
+                .access
+                .encoded_text_bytes(this.side, encoding.as_deref())?
+            else {
                 return Ok(Value::Nil);
             };
             let Ok(text) = lua.create_string(bytes.as_ref()) else {
@@ -1384,8 +1498,8 @@ struct MutableBody {
 
 impl UserData for MutableBody {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("as_bytes", |lua, this, ()| {
-            effective_byte_source(this)?.view(lua)
+        methods.add_method("as_bytes", |lua, this, encoding: Value| {
+            effective_byte_source(lua, this, encoding)?.view(lua)
         });
         methods.add_method("replace_with_bytes", |lua, this, data: Value| {
             this.state.ensure_writable()?;
@@ -1440,8 +1554,8 @@ impl UserData for MutableBody {
             remove_content_encoding(&this.state, &this.journal);
             Ok(())
         });
-        methods.add_method("as_string", |lua, this, ()| {
-            let Some(bytes) = effective_text_bytes(this)? else {
+        methods.add_method("as_string", |lua, this, encoding: Value| {
+            let Some(bytes) = effective_text_bytes(lua, this, encoding)? else {
                 return Ok(Value::Nil);
             };
             match std::str::from_utf8(&bytes) {
@@ -1449,8 +1563,8 @@ impl UserData for MutableBody {
                 Err(_) => Ok(Value::Nil),
             }
         });
-        methods.add_method("as_json", |lua, this, ()| {
-            let Some(bytes) = effective_text_bytes(this)? else {
+        methods.add_method("as_json", |lua, this, encoding: Value| {
+            let Some(bytes) = effective_text_bytes(lua, this, encoding)? else {
                 return Ok(Value::Nil);
             };
             let Ok(text) = lua.create_string(bytes) else {
@@ -1486,10 +1600,40 @@ impl UserData for LuaAsset {
 
 const LUA_BODY_LIMIT: u64 = 16 * 1024 * 1024;
 
-fn effective_byte_source(body: &MutableBody) -> mlua::Result<bytes::Source> {
+fn effective_encodings(
+    lua: &Lua,
+    body: &MutableBody,
+    encoding: Value,
+) -> mlua::Result<body_encoding::Encoding> {
+    let encoding = body_encoding::argument(lua, encoding)?;
+    if encoding.as_deref().is_some() {
+        return Ok(encoding);
+    }
+    let headers = body.state.headers();
+    body_encoding::from_string(
+        lua,
+        &header_values(&headers, "content-encoding")
+            .map(|values| values.join(","))
+            .unwrap_or_default(),
+    )
+}
+
+fn effective_byte_source(
+    lua: &Lua,
+    body: &MutableBody,
+    encoding: Value,
+) -> mlua::Result<bytes::Source> {
+    let encoding = effective_encodings(lua, body, encoding)?;
+    let encodings = encoding.as_deref().expect("effective encoding selected");
     let source = match body.state.body() {
         Some(BodyReplacement::String(content)) => {
-            return Ok(bytes::Source::Memory(content.into_bytes().into()));
+            return bytes::Source::body(BodySource {
+                data: BodySourceData::Bytes(content.into_bytes()),
+                path: None,
+                stored_size: 0,
+                content_type: None,
+                content_encodings: encodings.to_vec(),
+            });
         }
         Some(BodyReplacement::Asset(asset)) => DeferredBodyRead::File(asset.path().to_owned()),
         None => {
@@ -1519,18 +1663,10 @@ fn effective_byte_source(body: &MutableBody) -> mlua::Result<bytes::Source> {
         DeferredBodyRead::Empty => None,
         DeferredBodyRead::File(path) => Some(path),
     };
-    let headers = body.state.headers();
-    let encodings = header_values(&headers, "content-encoding")
-        .into_iter()
-        .flatten()
-        .flat_map(|v| v.split(','))
-        .map(|v| v.trim().to_ascii_lowercase())
-        .filter(|v| !v.is_empty() && v != "identity")
-        .collect::<Vec<_>>();
     let mut cache = body.state.decoded_body.lock().expect("decoded body lock");
     if let Some((cached_path, cached_encodings, source)) = &*cache
         && *cached_path == path
-        && *cached_encodings == encodings
+        && cached_encodings.as_slice() == encodings
     {
         return Ok(source.clone());
     }
@@ -1543,13 +1679,19 @@ fn effective_byte_source(body: &MutableBody) -> mlua::Result<bytes::Source> {
         path: None,
         stored_size: 0,
         content_type: None,
-        content_encodings: encodings.clone(),
+        content_encodings: encodings.to_vec(),
     })?;
-    *cache = Some((path, encodings, source.clone()));
+    *cache = Some((path, encodings.to_vec(), source.clone()));
     Ok(source)
 }
 
-fn effective_text_bytes(body: &MutableBody) -> mlua::Result<Option<Vec<u8>>> {
+fn effective_text_bytes(
+    lua: &Lua,
+    body: &MutableBody,
+    encoding: Value,
+) -> mlua::Result<Option<Vec<u8>>> {
+    let encoding = effective_encodings(lua, body, encoding)?;
+    let encodings = encoding.as_deref().expect("effective encoding selected");
     let headers = body.state.headers();
     let content_type = header_values(&headers, "content-type")
         .and_then(|values| values.first())
@@ -1564,7 +1706,10 @@ fn effective_text_bytes(body: &MutableBody) -> mlua::Result<Option<Vec<u8>>> {
             if content.len() as u64 > LUA_BODY_LIMIT {
                 return Err(LuaError::runtime("body exceeds the 16 MiB Lua limit"));
             }
-            return Ok(Some(content.into_bytes()));
+            return read_body_reader(
+                Box::new(std::io::Cursor::new(content.into_bytes())),
+                encodings,
+            );
         }
         Some(BodyReplacement::Asset(asset)) => DeferredBodyRead::File(asset.path().to_path_buf()),
         None => {
@@ -1590,18 +1735,11 @@ fn effective_text_bytes(body: &MutableBody) -> mlua::Result<Option<Vec<u8>>> {
             reader.read(timeout).map_err(LuaError::runtime)?
         }
     };
-    let encodings = header_values(&headers, "content-encoding")
-        .into_iter()
-        .flatten()
-        .flat_map(|value| value.split(','))
-        .map(|value| value.trim().to_ascii_lowercase())
-        .filter(|value| !value.is_empty() && value != "identity")
-        .collect::<Vec<_>>();
     match source {
         DeferredBodyRead::Empty => {
-            read_body_reader(Box::new(std::io::Cursor::new(Vec::new())), &encodings)
+            read_body_reader(Box::new(std::io::Cursor::new(Vec::new())), encodings)
         }
-        DeferredBodyRead::File(path) => read_body_file(&path, &encodings),
+        DeferredBodyRead::File(path) => read_body_file(&path, encodings),
     }
 }
 
@@ -1859,7 +1997,7 @@ mod tests {
         Ok(effects)
     }
 
-    fn entry() -> CaptureSummary {
+    pub(super) fn entry() -> CaptureSummary {
         CaptureSummary {
             id: 1,
             session_id: 2,
@@ -1878,6 +2016,48 @@ mod tests {
             created_at: 1,
             updated_at: 1,
         }
+    }
+
+    #[test]
+    fn crypto_and_hex_are_available_in_routing_interceptors_and_redaction() {
+        let source = r#"local options = {key=string.rep('k',16), data='hello', padding='pkcs7'}
+            local encrypted = crypto.encrypt('sm4-ecb', options)
+            options.data = hex.decode(hex.encode(encrypted))
+            assert(crypto.decrypt('sm4-ecb', options):to_string() == 'hello')
+            assert(#crypto.digest('sha256', 'hello') == 32)
+            assert(#crypto.hmac('sm3', {key='',data='hello'}) == 32)
+            assert(#crypto.digest('sha512', 'hello') == 64)
+            assert(#crypto.hmac('sha512', {key='',data='hello'}) == 64)"#;
+        let entry = entry();
+        assert_eq!(
+            evaluate_routing(
+                &format!("{source}; return true"),
+                "http",
+                &entry.request,
+                "example.com",
+                "127.0.0.1:1234".parse().unwrap(),
+                "crypto",
+                &[],
+                None,
+            )
+            .unwrap(),
+            RoutingResult::ActiveSession
+        );
+        execute_request(source, &entry.request).unwrap();
+        execute_response(
+            source,
+            &ResponseData {
+                status: 200,
+                version: "HTTP/1.1".into(),
+                headers: HeaderValues::new(),
+            },
+        )
+        .unwrap();
+        let evaluator = super::redaction::RedactionEvaluator::new(source, "crypto").unwrap();
+        super::redaction::RedactedCapture::new(evaluator, "logs/views", entry, |_| Ok(None))
+            .unwrap()
+            .ensure_success()
+            .unwrap();
     }
 
     #[test]

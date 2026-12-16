@@ -409,10 +409,12 @@ impl RedactedCapture {
                     content_encodings: Vec::new(),
                 }));
             }
-            Ok(flow.sources[index]
+            Ok(flow.raw.0.original[index]
                 .get()
+                .and_then(|result| result.as_ref().ok())
                 .cloned()
                 .flatten()
+                .or_else(|| flow.sources[index].get().cloned().flatten())
                 .map(|mut source| {
                     source.content_type = content_type;
                     source
@@ -678,7 +680,8 @@ impl UserData for RedactionHeaders {
 struct RedactionBody(RedactionMessage);
 impl UserData for RedactionBody {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("as_bytes", |lua, this, ()| {
+        methods.add_method("as_bytes", |lua, this, encoding: Value| {
+            let encoding = body_encoding::argument(lua, encoding)?;
             let side = if this.0.side == 0 {
                 BodySide::Request
             } else {
@@ -687,7 +690,7 @@ impl UserData for RedactionBody {
             this.0
                 .invocation
                 .raw
-                .bytes_source(side)?
+                .encoded_bytes_source(side, encoding.as_deref())?
                 .map(|source| source.view(lua))
                 .transpose()
         });
@@ -703,25 +706,37 @@ impl UserData for RedactionBody {
             }
             Ok(())
         });
-        methods.add_method("as_string", |lua, this, ()| {
+        methods.add_method("as_string", |lua, this, encoding: Value| {
+            let encoding = body_encoding::argument(lua, encoding)?;
             let side = if this.0.side == 0 {
                 BodySide::Request
             } else {
                 BodySide::Response
             };
-            let Some(bytes) = this.0.invocation.raw.text_bytes(side)? else {
+            let Some(bytes) = this
+                .0
+                .invocation
+                .raw
+                .encoded_text_bytes(side, encoding.as_deref())?
+            else {
                 return Ok(Value::Nil);
             };
             std::str::from_utf8(&bytes).map_err(LuaError::external)?;
             Ok(Value::String(lua.create_string(bytes.as_ref())?))
         });
-        methods.add_method("as_json", |lua, this, ()| {
+        methods.add_method("as_json", |lua, this, encoding: Value| {
+            let encoding = body_encoding::argument(lua, encoding)?;
             let side = if this.0.side == 0 {
                 BodySide::Request
             } else {
                 BodySide::Response
             };
-            let Some(bytes) = this.0.invocation.raw.text_bytes(side)? else {
+            let Some(bytes) = this
+                .0
+                .invocation
+                .raw
+                .encoded_text_bytes(side, encoding.as_deref())?
+            else {
                 return Ok(Value::Nil);
             };
             let _: serde_json::Value =

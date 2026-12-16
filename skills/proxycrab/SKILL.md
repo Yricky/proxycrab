@@ -132,6 +132,10 @@ Facts that decide how you read evidence:
 - Body getters can wait forever on SSE or infinite streams. Text/JSON reads are limited by the
   16 MiB budget; `as_bytes()` in Lua is a view over larger files. Edits affect only the view until
   submitted.
+- Standalone `compression.compress/decompress(data, encoding)` supports gzip/deflate/br/zstd.
+  Use `body:as_bytes("")` before explicit HTTP decompression to avoid decoding twice. Inputs stream
+  without a fixed length cap; memory-backed output shares the 16 MiB sandbox budget. These helpers
+  do not submit Bodies or update headers; see [compression](references/lua-api.md#compression-and-decompression).
 - Use `_crab_tls_insecure` only for a narrowly matched controlled test host and warn that it
   disables upstream certificate verification. Forced upstream `HTTP/2` has no HTTP/1.1 fallback.
 - When reporting, give the Session ID and log IDs used, the observed evidence, the most likely
@@ -195,6 +199,9 @@ Authority for sandbox globals and methods, including the read-only capture and H
 - [Script display names](references/lua-api.md#script-display-names)
 - [Bytes views](references/lua-api.md#bytes-views)
 - [Base64 and JSON globals](references/lua-api.md#base64-and-json-globals)
+- [Symmetric encryption and Hex](references/lua-api.md#symmetric-encryption-and-hex)
+- [Digests and HMAC](references/lua-api.md#digests-and-hmac)
+- [Compression and decompression](references/lua-api.md#compression-and-decompression)
 - [Protobuf without a schema](references/lua-api.md#protobuf-without-a-schema)
 - [Protobuf with schemas](references/lua-api.md#protobuf-with-schemas)
 - [Routing scripts](references/lua-api.md#routing-scripts)
@@ -202,6 +209,7 @@ Authority for sandbox globals and methods, including the read-only capture and H
 - [Custom-column scripts](references/lua-api.md#custom-column-scripts)
 - [Read-only capture model](references/lua-api.md#read-only-capture-model)
 - [Header API](references/lua-api.md#header-api)
+- [HTTP Body encoding overrides](references/lua-api.md#http-body-encoding-overrides)
 - [Request interceptors](references/lua-api.md#request-interceptors)
 - [Response interceptors](references/lua-api.md#response-interceptors)
 - [Breakpoints](references/lua-api.md#breakpoints)

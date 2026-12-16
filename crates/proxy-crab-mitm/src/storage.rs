@@ -1205,8 +1205,7 @@ fn content_encodings(headers: &HeaderValues) -> Vec<String> {
         .filter(|(key, _)| key.eq_ignore_ascii_case("content-encoding"))
         .flat_map(|(_, values)| values)
         .flat_map(|value| value.split(','))
-        .map(|value| value.trim().to_ascii_lowercase())
-        .filter(|value| !value.is_empty() && value != "identity")
+        .map(str::to_owned)
         .collect()
 }
 

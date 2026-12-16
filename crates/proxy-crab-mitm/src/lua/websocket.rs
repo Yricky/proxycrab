@@ -338,6 +338,29 @@ mod tests {
     }
 
     #[test]
+    fn crypto_and_hex_are_available_in_connection_lived_callbacks() {
+        let (callback, error) = register(
+            r#"req:on_ws_message(function(ws)
+            local options = {key=string.rep('k',16), data=ws.message.body, padding='pkcs7'}
+            local encrypted = crypto.encrypt('aes-128-ecb', options)
+            options.data = hex.decode(hex.encode(encrypted))
+            assert(#crypto.digest('sm3', ws.message.body) == 32)
+            assert(#crypto.hmac('sha256', {key='',data=ws.message.body}) == 32)
+            assert(#crypto.digest('sha512', ws.message.body) == 64)
+            assert(#crypto.hmac('sha512', {key='',data=ws.message.body}) == 64)
+            ws:send('request', crypto.decrypt('aes-128-ecb', options), 'text')
+        end)"#,
+        );
+        assert!(error.is_none());
+        let callback = callback.unwrap();
+        for id in 1..=2 {
+            let effects = callback.call(message(id), history(), 0).unwrap();
+            assert_eq!(effects.sends.len(), 1);
+            assert_eq!(effects.sends[0].body.as_ref(), b"hello");
+        }
+    }
+
+    #[test]
     fn registration_is_unique_and_uncaught_errors_cancel_it() {
         let (callback, error) =
             register("req:on_ws_message(function(ws) end); req:on_ws_message(function(ws) end)");

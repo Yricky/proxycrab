@@ -56,6 +56,9 @@ end
 
 ![Lua 调试：暂停结算响应并执行临时脚本](docs/images/lua-debugging.jpg)
 
+所有 Lua 脚本均可使用 AES/SM4 的 CBC/ECB 加解密（必须指定 PKCS7）、Hex 编解码、
+SHA-256/SHA-512/SM3 摘要和 HMAC，以及 gzip/deflate/br/zstd 压缩与解压，
+用于检查抓包数据或在拦截器中处理二进制内容。
 详见 [Lua API](docs/lua-api.md)。
 
 ### 分享调试现场，复用调试配置

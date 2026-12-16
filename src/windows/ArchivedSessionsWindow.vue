@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { onMounted } from "vue";
-import { Io5ArrowUndo, Io5Refresh, Io5Trash } from "vue-icons-plus/io5";
+import { computed, onMounted } from "vue";
+import { Io5ArrowUndo, Io5Trash } from "vue-icons-plus/io5";
 import type { SessionMetadata } from "../api/generated/SessionMetadata";
 import { appStore } from "../stores/app";
 import { confirmDialog } from "../stores/dialog";
 import { sessionsStore } from "../stores/sessions";
-import { t } from "../i18n";
+import { i18n, t } from "../i18n";
 import SessionListItem from "../components/SessionListItem.vue";
 
 async function restore(session: SessionMetadata): Promise<void> {
@@ -28,38 +28,56 @@ async function remove(session: SessionMetadata): Promise<void> {
   }
 }
 
+interface MonthGroup {
+  key: string;
+  label: string;
+  sessions: SessionMetadata[];
+}
+
+// 按 created_at 从新到旧排列，再按本地月份分组。
+const monthGroups = computed<MonthGroup[]>(() => {
+  const formatter = new Intl.DateTimeFormat(i18n.global.locale.value, {
+    year: "numeric",
+    month: "long",
+  });
+  const groups: MonthGroup[] = [];
+  for (const session of [...sessionsStore.archivedSessions].sort(
+    (a, b) => b.created_at - a.created_at,
+  )) {
+    const date = new Date(session.created_at);
+    const key = `${date.getFullYear()}-${date.getMonth()}`;
+    let group = groups[groups.length - 1];
+    if (group?.key !== key) {
+      group = { key, label: formatter.format(date), sessions: [] };
+      groups.push(group);
+    }
+    group.sessions.push(session);
+  }
+  return groups;
+});
+
 onMounted(() => void sessionsStore.refresh());
 </script>
 
 <template>
   <div class="as-root">
-    <div class="as-toolbar">
-      <span class="text-secondary">{{ t("已归档 Session") }}</span>
-      <span class="text-faint">{{ t("{n} 个", sessionsStore.archivedSessions.length) }}</span>
-      <span class="as-spacer" />
-      <button class="btn icon" :title="t('刷新')" @click="sessionsStore.refresh">
-        <Io5Refresh :size="14" />
-      </button>
-    </div>
-
     <div v-if="sessionsStore.archivedSessions.length === 0" class="empty-hint">
       {{ t("暂无已归档 Session") }}
     </div>
     <div v-else class="as-list">
-      <SessionListItem
-        v-for="session in sessionsStore.archivedSessions"
-        :key="session.id"
-        :session="session"
-      >
-        <template #actions>
-          <button class="btn icon" :title="t('取消归档')" @click="restore(session)">
-            <Io5ArrowUndo :size="14" />
-          </button>
-          <button class="btn icon" :title="t('永久删除')" @click="remove(session)">
-            <Io5Trash :size="14" />
-          </button>
-        </template>
-      </SessionListItem>
+      <section v-for="group in monthGroups" :key="group.key" class="as-group">
+        <div class="as-group-header">{{ group.label }}</div>
+        <SessionListItem v-for="session in group.sessions" :key="session.id" :session="session">
+          <template #actions>
+            <button class="btn icon" :title="t('取消归档')" @click="restore(session)">
+              <Io5ArrowUndo :size="14" />
+            </button>
+            <button class="btn icon" :title="t('永久删除')" @click="remove(session)">
+              <Io5Trash :size="14" />
+            </button>
+          </template>
+        </SessionListItem>
+      </section>
     </div>
   </div>
 </template>
@@ -71,19 +89,24 @@ onMounted(() => void sessionsStore.refresh());
   display: flex;
   flex-direction: column;
 }
-.as-toolbar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--border);
-}
-.as-spacer {
-  flex: 1;
-}
 .as-list {
   min-height: 0;
   overflow-y: auto;
-  padding: 4px;
+  padding: 0 4px 4px;
+}
+.as-group-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 10px 4px 6px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-panel) 75%, var(--bg-app));
+}
+.as-group + .as-group {
+  margin-top: 4px;
 }
 </style>

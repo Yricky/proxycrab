@@ -56,7 +56,9 @@ If a script changes later, the captured records still show the version that actu
 
 ![Lua debugging: pausing a settlement response and running an ad-hoc script](docs/images/lua-debugging.jpg)
 
-See [Lua API](docs/lua-api.md) for details.
+All Lua scripts provide AES/SM4 CBC/ECB encryption/decryption (explicit PKCS7 required), Hex
+codecs, SHA-256/SHA-512/SM3 digests and HMAC, and gzip/deflate/br/zstd compression/decompression
+for inspecting traffic or handling binary data in interceptors. See [Lua API](docs/lua-api.md) for details.
 
 ### Share the debugging scene, reuse debugging configs
 

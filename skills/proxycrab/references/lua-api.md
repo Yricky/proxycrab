@@ -211,6 +211,189 @@ numbers outside the finite `f64` range. Output is compact JSON, not pretty-print
 Interceptor bodies and persisted capture bodies expose the same decoded JSON representation through
 `body:as_json()`.
 
+## Symmetric encryption and Hex
+
+Every Lua sandbox, including routing, filters, custom columns, interceptors, redaction and
+WebSocket callbacks, provides read-only `crypto` and `hex` modules. Module fields cannot be
+replaced, including with `rawset`.
+
+### Symmetric encryption
+
+`crypto.encrypt(algorithm, options)` and `crypto.decrypt(algorithm, options)` accept the same
+options table and return an independent **bytes view**, not a Lua string:
+
+| Algorithm (exact lowercase name) | Key length | IV |
+| --- | --- | --- |
+| `aes-128-cbc` / `aes-128-ecb` | 16 bytes | CBC requires 16 bytes; ECB rejects a non-nil IV |
+| `aes-192-cbc` / `aes-192-ecb` | 24 bytes | Same |
+| `aes-256-cbc` / `aes-256-ecb` | 32 bytes | Same |
+| `sm4-cbc` / `sm4-ecb` | 16 bytes | Same |
+
+- `options.key` and `options.data` are required; CBC also requires `options.iv`.
+  Each accepts a binary Lua string or bytes view, including edited/sliced views.
+- `options.padding` is **required** and must be exactly `"pkcs7"`. There is no default and no
+  unpadded mode. Encryption always appends padding, including a full 16-byte block for empty or
+  block-aligned input. Decryption requires nonempty ciphertext with a length divisible by 16,
+  validates padding, and removes it.
+- Algorithms are selected by their full names, not inferred from keys. Keys are never truncated,
+  padded or derived from passwords. No automatic IV generation, IV prefixing, Hex/Base64 detection,
+  salt handling or CryptoJS/OpenSSL `Salted__` envelope support is provided.
+- Parameters, malformed ciphertext and invalid padding raise Lua errors, catchable with `pcall`;
+  errors never return partial output. Input views are not modified. Result edits do not change inputs.
+- This is non-streaming. Inputs/outputs are limited to 16 MiB even for file-backed views. Input,
+  temporary native buffers and materialized outputs share the sandbox memory budget, so the usable
+  payload can be smaller. Repeated native operations also share the execution work budget.
+
+A temporary custom column can decrypt a raw response without changing captured traffic:
+
+```lua
+-- Test key/IV only; replace with the matching raw bytes from your test protocol.
+local body = entry.resp.body
+if body == nil then return nil end
+local ciphertext = body:as_bytes()
+if ciphertext == nil then return nil end
+local ok, plain = pcall(crypto.decrypt, "aes-128-cbc", {
+    key = hex.decode("2b7e151628aed2a6abf7158809cf4f3c"),
+    iv = hex.decode("000102030405060708090a0b0c0d0e0f"),
+    data = ciphertext,
+    padding = "pkcs7",
+})
+if not ok then return "decrypt failed" end
+return hex.encode(plain) -- A scalar even when plaintext is not UTF-8.
+```
+
+Use `plain:to_string()` for a binary Lua string, `json.decode(plain:to_string())` for known JSON,
+or `base64.encode(plain)` for Base64. A filter must return a boolean; a column must return a scalar
+or nil, not the bytes userdata. Encryption uses the same options, with plaintext in `data`;
+interceptor submission still requires `body:replace_with_bytes(result)` explicitly.
+
+Raw-byte results interoperate with CryptoJS raw WordArray keys, Java Cipher (AES PKCS5Padding
+implementations using PKCS7 block padding), and CommonCrypto AES when mode/key/IV/input bytes match.
+SM4 requires a supporting client library/provider. CBC/ECB do not authenticate ciphertext; valid
+padding does not prove that the key or message is correct. Do not reuse a CBC IV for new encryption
+under the same key, and do not use `math.random` to generate cryptographic keys or IVs.
+
+### Hex
+
+| API | Result |
+| --- | --- |
+| `hex.encode(data)` | Lowercase Hex string; accepts a binary string or bytes view |
+| `hex.decode(text)` | Independent bytes view; accepts a Hex string with uppercase or lowercase digits |
+
+Decode rejects odd lengths, whitespace, `0x` prefixes and non-Hex characters. Both functions accept
+empty input. No text encoding conversion is performed. Errors raise without partial output;
+input/output caps and shared memory/work budgets apply as above. Hex output is twice the input byte
+length, so encoding can exceed the limit even when the input does not.
+
+## Digests and HMAC
+
+Every sandbox provides the following computation-only methods on the read-only `crypto` module:
+
+| API | Result |
+| --- | --- |
+| `crypto.digest(algorithm, data)` | Independent bytes view containing the message digest |
+| `crypto.hmac(algorithm, {key = key, data = data})` | Independent bytes view containing the full HMAC |
+
+Both methods accept only the exact lowercase algorithm names below. HMAC uses the selected digest:
+
+| Algorithm | Digest / full HMAC length | HMAC block size |
+| --- | --- | --- |
+| `"sha256"` | 32 bytes | 64 bytes |
+| `"sha512"` | 64 bytes | 128 bytes |
+| `"sm3"` | 32 bytes | 64 bytes |
+
+These methods do not take an IV or require a padding option. Unlike encryption, hashing is one-way and cannot recover the input.
+
+`data` and the required HMAC `key` accept binary Lua strings or bytes views, including edited and
+sliced views. Inputs are not modified; later input/result edits do not affect each other. Empty
+messages are valid. HMAC accepts arbitrary-length keys, including empty keys: keys longer than the
+selected algorithm's block size (64 bytes for SHA-256/SM3, 128 for SHA-512) are hashed first,
+and shorter keys use standard internal zero-padding. This is standard HMAC key processing,
+not password derivation. Empty keys are supported for interoperability,
+not recommended for actual authentication.
+
+```lua
+local digest = crypto.digest("sha256", data)
+local sha512_digest = crypto.digest("sha512", data)
+local sm3_digest = crypto.digest("sm3", data)
+local mac = crypto.hmac("sha256", {key = key, data = data})
+local sha512_mac = crypto.hmac("sha512", {key = key, data = data})
+local sm3_mac = crypto.hmac("sm3", {key = key, data = data})
+return hex.encode(mac) -- A scalar column result, not a bytes userdata.
+```
+
+Hex/Base64 conversion remains explicit through `hex.encode` / `base64.encode`; `:to_string()`
+materializes the raw result bytes. There is no automatic text encoding conversion, JSON
+serialization, URL/header normalization, signed-field concatenation or Hex/Base64 input detection.
+The complete HMAC is returned: there is no truncation or digest/HMAC verification API.
+
+A temporary column can hash a completed Body with `crypto.digest("sha256", body:as_bytes())` after
+checking availability. Existing Body content-decoding rules still apply; the digest covers the bytes
+returned by `as_bytes()`, not automatically the original compressed wire representation.
+Use `as_bytes("")` to explicitly hash the original compressed Body bytes without changing headers. Local
+computation does not change a capture or submit an interceptor replacement.
+
+These are non-streaming functions. Message inputs and HMAC keys each have a 16 MiB cap, including
+file-backed views; materialization buffers, inputs and outputs share the sandbox memory budget.
+Both key processing and message hashing charge the shared execution work budget. Missing/invalid
+arguments, unsupported algorithms and resource failures raise errors catchable with `pcall`, never
+partial results. Plain digests provide no keyed authentication; no verification helpers or random
+key generation are added.
+
+## Compression and decompression
+
+The read-only global `compression` module is available in every Lua sandbox, independently of
+HTTP Bodies, Assets and WebSocket messages.
+
+| API | Behavior |
+| --- | --- |
+| `compression.compress(data, encoding)` | Compress raw binary data into a new memory-backed Bytes view |
+| `compression.decompress(data, encoding)` | Decompress binary data into a new memory-backed Bytes view |
+
+Both arguments are required. `data` accepts a Lua binary string or Bytes view, including edited,
+sliced and file-backed views. Results are independent snapshots; neither function modifies its
+input, submits a Body replacement, changes headers or persists an Asset.
+
+`encoding` is one string, matched case-insensitively after trimming surrounding whitespace:
+
+| Encoding | Wire format / fixed compression default |
+| --- | --- |
+| `gzip` | gzip; level 6; decompression merges all concatenated members |
+| `deflate` | **zlib-wrapped** deflate; level 6; raw deflate is not accepted |
+| `br` | Brotli; quality 5, window 22 |
+| `zstd` | Zstandard; level 3; decompression merges all concatenated frames |
+
+No options, configurable levels or dictionaries are exposed. Empty names, `identity`, legacy
+UNIX `compress`, unknown names and encoding chains such as `"gzip, br"` are rejected. Brotli
+and deflate accept one stream only, not concatenated streams.
+
+Compressing empty data produces a valid compressed stream. Decompressing an empty input raises;
+a valid compressed stream with empty decoded content returns an empty Bytes view. Invalid types,
+malformed/truncated streams, trailing garbage and resource failures raise Lua errors, catchable
+with `pcall`, without returning partial data. Checksums are validated when present in the format;
+compression alone is not authentication.
+
+Input is read in bounded blocks with **no fixed input-length cap**, so file-backed inputs can
+exceed 16 MiB without materialization. Output remains entirely in memory: its Lua-owned chunks,
+native chunk/range metadata and bounded transfer buffers share the sandbox's **16 MiB total
+budget** with all other Lua allocations. Native input/output processing also consumes the existing
+100,000-instruction work budget; an unrestricted input length does not mean unrestricted work.
+`to_string()` materializes an additional binary string and can exceed the budget even when the
+Bytes result itself fits. Output does not spill to disk.
+
+When explicitly decompressing an HTTP Body, use `body:as_bytes("")` to obtain its stored payload
+without automatic header-based decoding; ordinary `as_bytes()` may already have decoded it.
+Existing Body getters and replacement/header rules are unchanged.
+
+```lua
+local data = bytes.view(string.char(0, 255, 128) .. "abc")
+local encoded = compression.compress(data, "gzip")
+local ok, decoded = pcall(compression.decompress, encoded, "gzip")
+if not ok then error(decoded) end
+assert(decoded:to_string() == data:to_string())
+-- No HTTP Body/header or captured data has been changed.
+```
+
 ## Protobuf without a schema
 
 Every sandbox provides the read-only global `protobuf` module. It decodes raw protobuf message
@@ -504,13 +687,15 @@ local response_json = entry.resp and entry.resp.body:as_json()
   Bytes views are locally editable, while the persisted source stays read-only.
 - The first getter lazily reads the persisted final Body source recorded on the capture: original
   network bytes, a complete string replacement, or an Asset. Later getters for that capture side
-  reuse the decoded bytes, including across custom columns rendered together.
+  reuse the default decoded bytes, including across custom columns rendered together; explicit
+  encoding overrides are evaluated separately.
 - Bodies on `in_progress` captures are unavailable and all getters return `nil`, even if a partial
   capture file exists.
 - The text/JSON getters require a textual `Content-Type`. `as_string()` returns `nil` for invalid UTF-8;
   `as_json()` returns `nil` for malformed JSON. Empty text returns `""` / `nil`, respectively.
-- gzip, br, deflate, and zstd are decoded first. Unknown or malformed encodings return `nil`;
-  decoded content over 16 MiB raises a Lua runtime error.
+- gzip, br, deflate, and zstd are decoded first. Invalid encoding declarations raise errors;
+  valid declarations with malformed compressed data return `nil` from ordinary text/JSON getters.
+  Decoded content over 16 MiB raises a Lua runtime error.
 - A storage read failure raises a Lua runtime error. Normal filter evaluation treats it as a
   non-match; custom-column rendering reports a cell error and renders an empty string.
 
@@ -566,6 +751,44 @@ headers:remove("x-name")
 - Every mutation is recorded in the capture's interceptor history.
 - A nonempty `set` records `header_set` for the first value and `header_append` for remaining
   values. An empty-array `set` records `header_remove` with the removed values.
+
+## HTTP Body encoding overrides
+
+All HTTP Body readers accept an optional string: `body:as_bytes(encoding?)`,
+`body:as_string(encoding?)`, and `body:as_json(encoding?)`. This applies to request/response
+interceptors, read-only captures in filters/columns, and HTTP redaction. Asset and WebSocket getters
+are unchanged.
+
+- Omitted or `nil`: use the effective Body's `Content-Encoding` header.
+- Exact empty string `""`: skip content decoding and read the original bytes of the current Body
+  source, including a string or Asset replacement. It also bypasses an invalid encoding header.
+- Nonempty string: override the header for this read only. Supported names are `gzip`, `br`,
+  `deflate`, `zstd`, and `identity`, case-insensitive with surrounding whitespace trimmed.
+  Comma-separated chains are decoded in reverse order; `identity` performs no decoding.
+- Unknown names, whitespace-only strings, empty chain items (`"gzip,"`, `",gzip"`) and non-string
+  arguments raise Lua errors. Invalid header declarations also raise errors on default reads.
+  Invalid values never fall back to raw bytes; only the explicit empty string requests bypass.
+
+```lua
+local decoded = resp.body:as_bytes()        -- Header-based content decoding.
+local raw = resp.body:as_bytes("")          -- Raw current-source Body bytes, not TLS/HTTP frames.
+local json_value = resp.body:as_json("gzip") -- Explicit decoding without changing the header.
+local hash = crypto.digest("sha256", raw)  -- Hash compressed bytes when the source is compressed.
+```
+
+The argument changes decoding only: `as_string` still requires textual Content-Type and UTF-8,
+and `as_json` still parses JSON. Bypass does not make binary data valid text/JSON. Available empty
+text returns `""` / nil; unavailable Bodies return nil. Decoding failures for a valid declaration
+retain existing behavior: bytes reads raise errors, ordinary text/JSON reads normally return nil,
+and strict HTTP redaction reads fail closed, including errors caught inside a policy. Existing
+memory/size limits and original-body completion waits still apply.
+
+No header, forwarding data, persisted file or Body replacement is changed by a getter. Default
+read-only caches remain separate from explicit overrides, so raw/explicit reads cannot replace a
+header-decoded cached result. Interceptor byte caching includes the source and normalized encoding.
+HTTP redaction getters still read originals, not staged replacements; explicit reads preserve the
+original snapshot and do not implicitly normalize output Content-Encoding. Only an authorized
+replacement changes output.
 
 ## Request interceptors
 
@@ -709,8 +932,9 @@ if asset ~= nil then body:replace_with_asset(asset) end
 - Both getters require the current effective `Content-Type` to be textual under ProxyCrab's preview
   rules. `as_string()` returns `nil` for invalid UTF-8. `as_json()` attempts every textual type and
   returns `nil` for malformed JSON. Empty text returns `""` / `nil`, respectively.
-- gzip, br, deflate, and zstd are decoded first. Unknown or malformed encodings return `nil`; decoded
-  content over 16 MiB raises a Lua runtime error.
+- gzip, br, deflate, and zstd are decoded first. Invalid encoding declarations raise errors;
+  valid declarations with malformed compressed data return `nil` from ordinary text/JSON getters.
+  Decoded content over 16 MiB raises a Lua runtime error.
 - Only the last body replacement in one script determines the outgoing body.
 - Every replacement call is still recorded in the modification history.
 - `replace_with_asset` accepts only an Asset returned by `get_asset`; strings and tables are rejected.
