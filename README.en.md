@@ -123,7 +123,7 @@ local data = entry.resp and entry.resp.body:as_json()
 return data and data.code or nil
 ```
 
-Handy for cases like "HTTP 200, but the business operation failed" — also works for order IDs, request identifiers or business states.
+Handy for cases like "HTTP 200, but the business operation failed" — also works for order IDs, request identifiers or business states. You can also right-click a JSON field in the request or response body detail, or a query parameter/request header/response header row, and choose **Add as custom column** to generate a column script and append it to the current Session. The same source reuses its existing script; if the script content differs, the comparison window asks before overwriting.
 
 Each Session keeps its own column config and filter conditions. Right-click a cell and choose **Use as filter** to immediately apply a plain-text contains filter for that column. Available for built-in filterable columns and custom columns, but not ID or timestamp columns. Shared viewers apply it locally only. A small single-line menu hint shows the log ID and cell content, with overflow ellipsized.
 

@@ -19,6 +19,7 @@ import Base64Window from "./Base64Window.vue";
 import JwtWindow from "./JwtWindow.vue";
 import QrCodeWindow from "./QrCodeWindow.vue";
 import TextDiffWindow from "./TextDiffWindow.vue";
+import ScriptOverwriteWindow from "./ScriptOverwriteWindow.vue";
 import CertManagerWindow from "./CertManagerWindow.vue";
 import SystemLogsWindow from "./SystemLogsWindow.vue";
 import SettingsWindow from "./SettingsWindow.vue";
@@ -39,6 +40,7 @@ import type { ReplayDraft } from "../utils/replay";
 import { getBackend } from "../api/runtime-backend";
 import { t } from "../i18n";
 import type { Base64Prefill } from "../utils/base64";
+import type { ColumnScriptConflict } from "../utils/custom-column-actions";
 
 /** 内置浏览器窗口：同一 URL 复用已有窗口。 */
 export function openBrowser(url: string): void {
@@ -278,6 +280,28 @@ export function openTextDiff(): void {
     component: TextDiffWindow,
     width: 940,
     height: 640,
+  });
+}
+
+let overwriteWindowId = 0;
+
+/** 确认是否用新生成的自定义列脚本覆盖同名旧脚本；关闭窗口按取消处理。 */
+export function confirmColumnScriptOverwrite(conflict: ColumnScriptConflict): Promise<boolean> {
+  return new Promise((resolve) => {
+    const id = `column-overwrite-${++overwriteWindowId}`;
+    windowsStore.open(id, {
+      title: t("覆盖自定义列脚本"),
+      component: ScriptOverwriteWindow,
+      props: {
+        windowId: id,
+        scriptName: conflict.scriptName,
+        existing: conflict.existing,
+        replacement: conflict.replacement,
+        resolve,
+      },
+      width: 920,
+      height: 560,
+    });
   });
 }
 

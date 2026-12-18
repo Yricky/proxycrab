@@ -43,14 +43,17 @@ import {
   openModificationValue,
   openReadonlyViewer,
   openReplay,
+  confirmColumnScriptOverwrite,
 } from "./launcher";
-import { openContextMenu, openDropdownMenu } from "../stores/dialog";
+import { openContextMenu, openDropdownMenu, type MenuItem } from "../stores/dialog";
 import { fullCurl } from "../utils/curl";
 import { prefillFromLog } from "../utils/replay";
 import { copyText as writeClipboardText } from "../utils/clipboard";
 import { urlSegments as buildUrlSegments, type UrlSegment } from "../utils/url-segments";
 import SegmentedUrl from "../components/SegmentedUrl.vue";
 import type { BodyTarget } from "../api/body";
+import { addCustomColumn } from "../utils/custom-column-actions";
+import type { CustomColumnTarget } from "../utils/custom-column";
 import { BsFillSendFill } from "vue-icons-plus/bs";
 
 const props = defineProps<{
@@ -758,22 +761,58 @@ function openSnapshot(execution: InterceptorExecution): void {
   openInterceptorSnapshot(detail.value.session_id, detail.value.id, execution);
 }
 
-function headerValueContextMenu(event: MouseEvent): void {
-  const cell = event.currentTarget as HTMLElement;
-  const selection = window.getSelection();
+function selectedTextWithin(element: HTMLElement): string {
+  const selection = typeof window.getSelection === "function" ? window.getSelection() : null;
   const ranges = Array.from({ length: selection?.rangeCount ?? 0 }, (_, index) =>
     selection!.getRangeAt(index),
   )
     .filter(
       (range) =>
         !range.collapsed &&
-        cell.contains(range.startContainer) &&
-        cell.contains(range.endContainer),
+        element.contains(range.startContainer) &&
+        element.contains(range.endContainer),
     )
     .sort((a, b) => a.compareBoundaryPoints(Range.START_TO_START, b));
   // Capture the selection before the menu takes focus.
-  const text = ranges.map((range) => range.toString()).join("\n");
-  openContextMenu(event, [
+  return ranges.map((range) => range.toString()).join("\n");
+}
+
+const addingCustomColumn = ref(false);
+const canAddCustomColumn = computed(
+  () =>
+    props.breakpointId === undefined &&
+    detail.value?.session_id != null &&
+    typeof backend.replaceSessionView === "function" &&
+    typeof backend.createColumnScript === "function",
+);
+
+async function addDetailColumn(target: CustomColumnTarget): Promise<void> {
+  const sessionId = detail.value?.session_id;
+  if (sessionId == null || addingCustomColumn.value || !canAddCustomColumn.value) return;
+  addingCustomColumn.value = true;
+  try {
+    const result = await addCustomColumn(backend, {
+      sessionId,
+      target,
+      confirmOverwrite: (conflict) => confirmColumnScriptOverwrite(conflict),
+    });
+    if (result.status === "cancelled") return;
+    if (result.status === "exists") {
+      appStore.toast(t("该自定义列已存在：{name}", { name: result.scriptName }), "info");
+      return;
+    }
+    appStore.toast(t("已添加自定义列：{name}", { name: result.scriptName }), "success");
+  } catch (error) {
+    reportError(error, t("添加自定义列失败"));
+  } finally {
+    addingCustomColumn.value = false;
+  }
+}
+
+function detailFieldContextMenu(event: MouseEvent, target: CustomColumnTarget): void {
+  const row = event.currentTarget as HTMLElement;
+  const text = selectedTextWithin(row);
+  const items: MenuItem[] = [
     {
       label: t("编解码"),
       children: [
@@ -789,7 +828,15 @@ function headerValueContextMenu(event: MouseEvent): void {
         },
       ],
     },
-  ]);
+  ];
+  if (canAddCustomColumn.value) {
+    items.push({
+      label: t("添加为自定义列"),
+      dividerBefore: true,
+      action: () => void addDetailColumn(target),
+    });
+  }
+  openContextMenu(event, items);
 }
 
 function headerCount(headers: HeaderItem[]): string {
@@ -1028,7 +1075,13 @@ function headerCount(headers: HeaderItem[]): string {
                   </div>
                   <table class="kv-table">
                     <tbody>
-                      <tr v-for="(p, i) in queryParams" :key="i">
+                      <tr
+                        v-for="(p, i) in queryParams"
+                        :key="i"
+                        @contextmenu="
+                          detailFieldContextMenu($event, { kind: 'query', name: p.name })
+                        "
+                      >
                         <td class="mono kv-name">{{ p.name }}</td>
                         <td class="mono kv-value">{{ p.value }}</td>
                       </tr>
@@ -1043,11 +1096,19 @@ function headerCount(headers: HeaderItem[]): string {
                   </div>
                   <table v-if="detail.request.headers.length > 0" class="kv-table">
                     <tbody>
-                      <tr v-for="(h, i) in detail.request.headers" :key="i">
+                      <tr
+                        v-for="(h, i) in detail.request.headers"
+                        :key="i"
+                        @contextmenu="
+                          detailFieldContextMenu($event, {
+                            kind: 'header',
+                            side: 'request',
+                            name: h.name,
+                          })
+                        "
+                      >
                         <td class="mono kv-name">{{ h.name }}</td>
-                        <td class="mono kv-value" @contextmenu="headerValueContextMenu">
-                          {{ h.value }}
-                        </td>
+                        <td class="mono kv-value">{{ h.value }}</td>
                       </tr>
                     </tbody>
                   </table>
@@ -1062,6 +1123,7 @@ function headerCount(headers: HeaderItem[]): string {
                 side="request"
                 :target="bodyTarget"
                 :revision="bodyRevision"
+                :add-custom-column="canAddCustomColumn ? addDetailColumn : undefined"
               />
               <div v-else-if="column.kind === 'response-headers'" class="pane-top">
                 <template v-if="detail.response">
@@ -1073,11 +1135,19 @@ function headerCount(headers: HeaderItem[]): string {
                     </div>
                     <table v-if="detail.response.headers.length > 0" class="kv-table">
                       <tbody>
-                        <tr v-for="(h, i) in detail.response.headers" :key="i">
+                        <tr
+                          v-for="(h, i) in detail.response.headers"
+                          :key="i"
+                          @contextmenu="
+                            detailFieldContextMenu($event, {
+                              kind: 'header',
+                              side: 'response',
+                              name: h.name,
+                            })
+                          "
+                        >
                           <td class="mono kv-name">{{ h.name }}</td>
-                          <td class="mono kv-value" @contextmenu="headerValueContextMenu">
-                            {{ h.value }}
-                          </td>
+                          <td class="mono kv-value">{{ h.value }}</td>
                         </tr>
                       </tbody>
                     </table>
@@ -1095,6 +1165,7 @@ function headerCount(headers: HeaderItem[]): string {
                   side="response"
                   :target="bodyTarget"
                   :revision="bodyRevision"
+                  :add-custom-column="canAddCustomColumn ? addDetailColumn : undefined"
                 />
                 <div v-else class="empty-hint">{{ t("暂无响应") }}</div>
               </template>

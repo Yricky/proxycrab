@@ -10,18 +10,34 @@ import {
 import { defaultDetailTabs } from "../utils/detail-layout";
 import { detailLayoutStore } from "../stores/detail-layout";
 
-const { backend, app, reportError } = vi.hoisted(() => ({
+const {
+  backend,
+  app,
+  reportError,
+  addCustomColumn,
+  confirmColumnScriptOverwrite,
+  openContextMenu,
+  openDropdownMenu,
+} = vi.hoisted(() => ({
   backend: {
     getLog: vi.fn(),
     getBreakpoint: vi.fn(),
     getLogViews: vi.fn(),
     listColumnScripts: vi.fn(),
+    replaceSessionView: vi.fn() as ReturnType<typeof vi.fn> | undefined,
+    createColumnScript: vi.fn() as ReturnType<typeof vi.fn> | undefined,
   },
   app: { logDetailTab: "request", toast: vi.fn() },
   reportError: vi.fn(),
+  addCustomColumn: vi.fn(),
+  confirmColumnScriptOverwrite: vi.fn(),
+  openContextMenu: vi.fn(),
+  openDropdownMenu: vi.fn(),
 }));
 vi.mock("../api", () => ({ useBackend: () => backend }));
 vi.mock("../stores/app", () => ({ appStore: app, reportError }));
+vi.mock("../stores/dialog", () => ({ openContextMenu, openDropdownMenu }));
+vi.mock("../utils/custom-column-actions", () => ({ addCustomColumn }));
 vi.mock("../stores/proxy", () => ({ proxyStore: { isNetlogActive: () => false } }));
 vi.mock("../utils/api-changes", () => ({ useBackendChanges: vi.fn(), resourceKinds: () => [] }));
 vi.mock("./launcher", () => ({
@@ -30,11 +46,17 @@ vi.mock("./launcher", () => ({
   openModificationValue: vi.fn(),
   openReadonlyViewer: vi.fn(),
   openReplay: vi.fn(),
+  confirmColumnScriptOverwrite,
 }));
 vi.mock("../components/BodyViewer.vue", () => ({
   default: {
-    props: ["side", "label", "body", "headers", "target", "revision"],
-    setup: (props: any) => () => h("body-viewer", { side: props.side, target: props.target }),
+    props: ["side", "label", "body", "headers", "target", "revision", "addCustomColumn"],
+    setup: (props: any) => () =>
+      h("body-viewer", {
+        side: props.side,
+        target: props.target,
+        addCustomColumn: props.addCustomColumn,
+      }),
   },
 }));
 vi.mock("../components/MonacoEditor.vue", () => ({
@@ -92,6 +114,13 @@ beforeEach(() => {
   backend.getLog.mockResolvedValue(log());
   backend.listColumnScripts.mockResolvedValue([{ name: "data" }]);
   backend.getLogViews.mockResolvedValue({ rows: [{ id: 9, cells: ["result"] }], exceptions: [] });
+  backend.replaceSessionView = vi.fn();
+  backend.createColumnScript = vi.fn();
+  addCustomColumn.mockResolvedValue({
+    status: "created",
+    scriptName: "generated/request-body-data",
+  });
+  confirmColumnScriptOverwrite.mockResolvedValue(true);
   detailLayoutStore.tabs = defaultDetailTabs();
   app.logDetailTab = "request";
   storage = vi.fn();
@@ -187,6 +216,136 @@ test("breakpoint detail is isolated from client configuration and retains phase/
   });
   expect(hostNodes(root).some((node) => node.props["aria-label"] === "配置详情布局")).toBe(false);
   expect(detailLayoutStore.tabs).toEqual([]);
+});
+
+test("adds a JSON path column from writable HTTP detail bodies", async () => {
+  const { view, root } = await mount();
+  const body = hostNodes(root).find((node) => node.tag === "body-viewer")!;
+  const target = {
+    kind: "json",
+    side: "request",
+    segments: [{ key: "data" }, { key: "code" }],
+  };
+  await body.props.addCustomColumn(target);
+  expect(addCustomColumn).toHaveBeenCalledWith(backend, {
+    sessionId: 3,
+    target,
+    confirmOverwrite: expect.any(Function),
+  });
+  const conflict = { scriptName: "generated/x", existing: "old", replacement: "new" };
+  await addCustomColumn.mock.lastCall![1].confirmOverwrite(conflict);
+  expect(confirmColumnScriptOverwrite).toHaveBeenCalledWith(conflict);
+  expect(app.toast).toHaveBeenCalledWith("已添加自定义列：generated/request-body-data", "success");
+  expect(view.addingCustomColumn).toBe(false);
+});
+
+test("uses existing/cancelled results to avoid duplicate or cancelled updates", async () => {
+  const { root } = await mount();
+  const body = hostNodes(root).find((node) => node.tag === "body-viewer")!;
+  addCustomColumn.mockResolvedValueOnce({
+    status: "exists",
+    scriptName: "generated/request-body-data",
+    column: { kind: "script", script_name: "generated/request-body-data", width: 100 },
+  });
+  await body.props.addCustomColumn({ kind: "json", side: "request", segments: [] });
+  expect(app.toast).toHaveBeenLastCalledWith(
+    "该自定义列已存在：generated/request-body-data",
+    "info",
+  );
+  app.toast.mockClear();
+  addCustomColumn.mockResolvedValueOnce({ status: "cancelled", scriptName: "generated/x" });
+  await body.props.addCustomColumn({ kind: "json", side: "request", segments: [] });
+  expect(app.toast).not.toHaveBeenCalled();
+});
+
+test("query and header rows expose app context menus with custom column actions", async () => {
+  const detail = log();
+  detail.request.headers = [{ name: "x-req", value: "1" }];
+  detail.response.headers = [{ name: "x-resp", value: "2" }];
+  backend.getLog.mockResolvedValue(detail);
+  detailLayoutStore.tabs = [
+    {
+      id: "fields",
+      name: "fields",
+      columns: [
+        { id: "meta", kind: "request-meta", weight: 1 },
+        { id: "response-headers", kind: "response-headers", weight: 1 },
+      ],
+    },
+  ];
+  app.logDetailTab = "fields";
+  const { root } = await mount();
+  const rows = hostNodes(root).filter(
+    (node) => node.tag === "tr" && typeof node.props.onContextmenu === "function",
+  );
+  expect(rows).toHaveLength(3);
+  const event = {
+    currentTarget: { contains: () => false },
+    preventDefault: vi.fn(),
+    stopPropagation: vi.fn(),
+    clientX: 10,
+    clientY: 20,
+  } as unknown as MouseEvent;
+  const targets = [
+    { kind: "query", name: "q" },
+    { kind: "header", side: "request", name: "x-req" },
+    { kind: "header", side: "response", name: "x-resp" },
+  ];
+  for (const [index, row] of rows.entries()) {
+    row.props.onContextmenu(event);
+    const items = openContextMenu.mock.lastCall![1];
+    expect(items.map((item: any) => item.label)).toEqual(["编解码", "添加为自定义列"]);
+    expect(items[0].children.map((item: any) => item.label)).toEqual([
+      "编码base64",
+      "尝试base64解码",
+    ]);
+    await items[1].action();
+    expect(addCustomColumn).toHaveBeenLastCalledWith(backend, {
+      sessionId: 3,
+      target: targets[index],
+      confirmOverwrite: expect.any(Function),
+    });
+  }
+});
+
+test("reports JSON column creation failures and hides the entry for breakpoints/readonly", async () => {
+  addCustomColumn.mockRejectedValueOnce(new Error("denied"));
+  const { root } = await mount();
+  const body = hostNodes(root).find((node) => node.tag === "body-viewer")!;
+  await body.props.addCustomColumn({
+    kind: "json",
+    side: "request",
+    segments: [],
+  });
+  expect(reportError).toHaveBeenCalledWith(expect.any(Error), "添加自定义列失败");
+
+  backend.getBreakpoint.mockResolvedValue({
+    breakpoint: { id: 4, phase: "response", remaining_ms: 5000 },
+    log: log(),
+  });
+  mounted?.app.unmount();
+  mounted = undefined;
+  const breakpointMount = await mount({ breakpointId: 4, editable: true });
+  expect(
+    hostNodes(breakpointMount.root).find((node) => node.tag === "body-viewer")!.props
+      .addCustomColumn,
+  ).toBeUndefined();
+  mounted?.app.unmount();
+  mounted = undefined;
+
+  backend.replaceSessionView = undefined;
+  const readonlyMount = await mount();
+  expect(
+    hostNodes(readonlyMount.root).find((node) => node.tag === "body-viewer")!.props.addCustomColumn,
+  ).toBeUndefined();
+  const readonlyRows = hostNodes(readonlyMount.root).filter(
+    (node) => node.tag === "tr" && typeof node.props.onContextmenu === "function",
+  );
+  expect(readonlyRows.length).toBeGreaterThan(0);
+  readonlyRows[0]!.props.onContextmenu({
+    currentTarget: { contains: () => false },
+  } as unknown as MouseEvent);
+  expect(openContextMenu.mock.lastCall![1].map((item: any) => item.label)).toEqual(["编解码"]);
 });
 
 test("only inline ordinary HTTP detail exposes layout editing", async () => {

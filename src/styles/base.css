@@ -383,3 +383,108 @@ body {
 .switch.on::after {
   transform: translateX(14px);
 }
+
+/* ---------- Monaco 右键菜单：统一为应用 ContextMenuList 样式 ---------- */
+
+.context-view.monaco-menu-container {
+  --vscode-menu-background: var(--bg-elevated);
+  --vscode-menu-foreground: var(--text);
+  --vscode-menu-border: var(--border-strong);
+  --vscode-menu-separatorBackground: var(--border);
+  --vscode-menu-selectionBackground: var(--bg-hover);
+  --vscode-menu-selectionForeground: var(--text);
+  --vscode-menu-selectionBorder: transparent;
+  --vscode-disabledForeground: var(--text-faint);
+  --vscode-cornerRadius-large: var(--radius-md);
+  --vscode-cornerRadius-medium: var(--radius-sm);
+  background: var(--bg-elevated) !important;
+  border: 1px solid var(--border-strong) !important;
+  border-radius: var(--radius-md) !important;
+  box-shadow: var(--shadow-popup) !important;
+  padding: 5px;
+  font-family: var(--font-ui);
+}
+
+.context-view.monaco-menu-container .monaco-menu {
+  min-width: 160px;
+  border: none;
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.context-view.monaco-menu-container .monaco-menu .monaco-action-bar.vertical {
+  padding: 0;
+}
+
+.context-view.monaco-menu-container .monaco-menu .monaco-action-bar.vertical .action-item {
+  margin: 0;
+}
+
+.context-view.monaco-menu-container .monaco-menu .monaco-action-bar.vertical .action-menu-item {
+  height: 28px;
+  margin: 0;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.context-view.monaco-menu-container
+  .monaco-menu
+  .monaco-action-bar.vertical
+  .action-menu-item:hover,
+.context-view.monaco-menu-container
+  .monaco-menu
+  .monaco-action-bar.vertical
+  .action-menu-item:focus,
+.context-view.monaco-menu-container
+  .monaco-menu
+  .monaco-action-bar.vertical
+  .action-item.focused
+  > .action-menu-item {
+  background: var(--bg-hover);
+  color: var(--text);
+  outline: none !important;
+}
+
+.context-view.monaco-menu-container
+  .monaco-menu
+  .monaco-action-bar.vertical
+  .action-label:not(.separator) {
+  padding: 0 6px;
+  color: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.context-view.monaco-menu-container .monaco-menu .monaco-action-bar.vertical .keybinding,
+.context-view.monaco-menu-container .monaco-menu .monaco-action-bar.vertical .submenu-indicator {
+  padding: 0 6px;
+  color: var(--text-faint);
+  font-size: 11px;
+  opacity: 1;
+}
+
+.context-view.monaco-menu-container
+  .monaco-menu
+  .monaco-action-bar.vertical
+  .action-label.separator {
+  height: 0 !important;
+  margin: 5px 4px !important;
+  padding: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.context-view.monaco-menu-container .monaco-menu .monaco-action-bar.vertical .action-item.disabled {
+  opacity: 0.45;
+}
+
+.context-view.monaco-menu-container
+  .monaco-menu
+  .monaco-action-bar.vertical
+  .action-menu-item.checked
+  .menu-item-check {
+  color: var(--accent);
+}

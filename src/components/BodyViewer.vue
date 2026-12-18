@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
+import type * as Monaco from "monaco-editor/editor/editor.api";
 import { Io5Checkmark, Io5Copy, Io5DownloadOutline, Io5Warning } from "vue-icons-plus/io5";
 import { useBackend } from "../api";
 import { t } from "../i18n";
@@ -23,6 +24,8 @@ import MonacoEditor from "./MonacoEditor.vue";
 import SseBodyViewer from "./SseBodyViewer.vue";
 import HexViewer from "./HexViewer.vue";
 import { useHexViewerMenu } from "../utils/hex-viewer-menu";
+import { jsonPathAtOffset } from "../utils/json-path";
+import type { CustomColumnTarget } from "../utils/custom-column";
 
 const props = defineProps<{
   label: string;
@@ -33,6 +36,8 @@ const props = defineProps<{
   revision?: number;
   /** body.size 未知（如拦截器快照）时置为 true，体积在加载后按实际结果显示。 */
   unknownSize?: boolean;
+  /** 传入时在 JSON Body 的 Monaco 右键菜单中提供“添加为自定义列”。 */
+  addCustomColumn?: (target: CustomColumnTarget) => void | Promise<void>;
 }>();
 
 const backend = useBackend();
@@ -54,6 +59,8 @@ const structured = ref("");
 const objectUrl = ref<string | null>(null);
 let loadVersion = 0;
 let copiedTimer: number | undefined;
+let editorInstance: Monaco.editor.IStandaloneCodeEditor | null = null;
+let columnAction: Monaco.IDisposable | null = null;
 
 function header(name: string): string {
   return props.headers.find((item) => item.name.toLowerCase() === name)?.value ?? "";
@@ -161,6 +168,63 @@ const editorLanguage = computed(() => {
   if (media.includes("css")) return "css";
   return "plaintext";
 });
+
+const canAddCustomColumn = computed(() => {
+  if (!props.addCustomColumn || previewKind.value !== "text" || editorLanguage.value !== "json")
+    return false;
+  if (!loaded.value || loading.value || error.value) return false;
+  try {
+    JSON.parse(decodedText.value);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+function disposeColumnAction(): void {
+  columnAction?.dispose();
+  columnAction = null;
+}
+
+function syncColumnAction(): void {
+  disposeColumnAction();
+  const editor = editorInstance;
+  const addCustomColumn = props.addCustomColumn;
+  if (!editor || !editor.getModel() || !addCustomColumn || !canAddCustomColumn.value) return;
+  columnAction = editor.addAction({
+    id: "proxycrab.addCustomColumn",
+    label: t("添加为自定义列"),
+    contextMenuGroupId: "9_cutcopypaste",
+    contextMenuOrder: 100,
+    run: (targetEditor) => {
+      const model = targetEditor.getModel();
+      if (!model) return;
+      const position = targetEditor.getPosition();
+      const offset = position ? model.getOffsetAt(position) : model.getValueLength();
+      const match = jsonPathAtOffset(model.getValue(), offset);
+      if (!match) return;
+      void Promise.resolve(
+        addCustomColumn({ kind: "json", side: props.side, segments: match.segments }),
+      );
+    },
+  });
+}
+
+function onEditorReady(editor: Monaco.editor.IStandaloneCodeEditor): void {
+  editorInstance = editor;
+  syncColumnAction();
+}
+
+watch([canAddCustomColumn, () => props.side], () => syncColumnAction());
+watch(
+  () => loaded.value,
+  (value) => {
+    if (!value) {
+      editorInstance = null;
+      disposeColumnAction();
+    }
+  },
+);
 
 function revokeObjectUrl(): void {
   if (objectUrl.value) URL.revokeObjectURL(objectUrl.value);
@@ -293,6 +357,8 @@ watch(
 onBeforeUnmount(() => {
   ++loadVersion;
   revokeObjectUrl();
+  editorInstance = null;
+  disposeColumnAction();
   if (copiedTimer !== undefined) window.clearTimeout(copiedTimer);
 });
 </script>
@@ -376,7 +442,12 @@ onBeforeUnmount(() => {
       "
       class="body-editor"
     >
-      <MonacoEditor :model-value="editorValue" :language="editorLanguage" readonly />
+      <MonacoEditor
+        :model-value="editorValue"
+        :language="editorLanguage"
+        readonly
+        @ready="onEditorReady"
+      />
     </div>
     <HexViewer
       v-else-if="loaded"
