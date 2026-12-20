@@ -21,9 +21,11 @@ ProxyCrab is a free HTTP/HTTPS debugging proxy built in Rust. Use the desktop ap
 - **Trace each change** through the Lua code that ran, its edits and pre-interceptor snapshots.
 - **Share a live session** through a read-only link and let teammates reuse scripts and settings.
 
-[![The Checkout session shows HTTP 200 and STOCK_INSUFFICIENT for order PC-1042. Order details and the response body appear side by side.](docs/images/overview-en.png)](docs/images/overview-en.png)
+[![ProxyCrab overview showing custom columns, filtered requests, and side-by-side detail panels](docs/images/overview-en.png)](docs/images/overview-en.png)
 
-## Download and install
+## Quick start
+
+### Download and install
 
 [Get the desktop app or CLI from GitHub Releases](https://github.com/Yricky/proxycrab/releases/latest). Choose the file for your OS and processor.
 
@@ -33,31 +35,65 @@ ProxyCrab is a free HTTP/HTTPS debugging proxy built in Rust. Use the desktop ap
 | Windows | x64, ARM64 | EXE, also MSI on x64 | `.zip` |
 | Linux | x64, ARM64 | AppImage | `.tar.gz` |
 
-> Screenshots show the development branch running the CLI browser UI with local mock traffic. Adding columns from the context menu, custom detail layouts and some Lua extensions are unavailable in v1.4.0. Check the [release notes](https://github.com/Yricky/proxycrab/releases) for your version.
+### Desktop app
 
-## Find failed orders among HTTP 200 responses
+1. Create a session. The UI activates the first session automatically; if you have several, right-click the one you want and choose **Set active**.
+2. Start the proxy from the toolbar. The desktop app leaves it off at launch. The default proxy port is `8089`.
+3. Point your device or app’s HTTP/HTTPS proxy at the machine running ProxyCrab and its proxy port. With Clash, choose a local IP under **Connect → Proxy connection**, enable the subscription and import it.
+4. To capture HTTPS, download the CA under **Connect → Certificate setup**, then install and trust it on the device. Clients that pin certificates may block capture.
+5. Send a request and check the active session. With no active session, traffic is forwarded directly by default. [Lua routing rules](docs/lua-api.md#routing-scripts) can change this behavior.
 
-All ten checkout requests above returned HTTP 200. In the selected request, #8, order `PC-1042` needs three items and only one is available. Add the response’s `code` field to the table to find other orders with the same problem.
+### CLI and browser UI
 
-1. Open a request, right-click `code` in the response JSON and choose **Add as custom column**. This also works with request JSON, query parameters and request or response headers.
-2. Right-click the stock error in the new column and choose **Use as filter → Exact match**. You can also exclude the value or combine it with the current filter using AND or OR. ID and timestamp columns support range filters.
-3. Click **Configure detail layout** in the detail panel to put order fields and the response body side by side in one tab.
+Run this command locally or on a remote machine to start the proxy and its embedded management UI:
+
+```bash
+proxycrab-cli run --workspace /path/to/workspace
+```
+
+Open the management URL printed in the terminal and enter the access token for this run. On first use, create and activate a session in the browser, then follow the desktop steps to connect your device.
+
+The proxy defaults to port `8089`. The UI and HTTP API share port `18089`. Override them with `--proxy-port` and `--api-port`. The default HTTP connection is unencrypted. For remote access, use SSH port forwarding or a reverse proxy with authentication and TLS.
+
+### Connect an agent
+
+On the desktop app, open **AI → Manage skills**, select the parent directory your agent uses for skills and sync. If you use the CLI, run this command on the machine hosting your agent:
+
+```bash
+proxycrab-cli install-skill --parent ~/.agents/skills
+```
+
+The bundled scripts require Node.js 18 or later. Give the agent the session name or ID, especially if the session you’re viewing differs from the active one. For a read-only investigation, you can also provide a session share link directly.
+
+Use **AI → AGENTS.md presets** to guide agent behavior and **System → Settings → Management API** to configure permissions. Desktop supports allow, deny and manual approval. The CLI supports allow and deny. Use an API key for remote management and the browser access token to sign in to the UI.
+
+[ProxyCrab Skill](skills/proxycrab/SKILL.md) · [Connection and authentication](skills/proxycrab/references/http-api.md#connection-authentication-and-envelopes)
+
+## Features
+
+### Custom views and filtering
+
+When HTTP 200 wraps application-level errors or you need to track traffic by domain fields, promote those fields directly into table columns and filters:
+
+- **One-click custom columns**: Right-click any field in request/response JSON, query parameters, or headers and choose **Add as custom column**. ProxyCrab generates and reuses a Lua column script automatically (and shows a diff before overwriting if the script has changed).
+- **Composable filters**: Right-click a cell to match, exclude, or combine with the current filter using AND/OR. ID and timestamp columns support range filters, and **Professional mode** accepts filter DSL expressions.
+- **Custom detail layouts**: Configure detail tabs to place extracted fields and raw bodies side by side.
+
+Each session saves its own columns and filter. The detail layout stays on the current client.
 
 ![Add as custom column in the context menu for a JSON response field](docs/images/custom-columns-en.png)
-
-Each session saves its own columns and filter. The detail layout stays on the current client. Adding a column generates a Lua script and reuses it for the same source. If the script has changed, review the diff before deciding whether to overwrite it.
 
 <details>
 <summary>Define a column in Lua and combine filters with the DSL</summary>
 
-Under **Assets → Custom columns**, create a column script named `shop/code` that returns the application code as a string. This example uses a name you specify. Automatically generated scripts have their own names.
+Under **Assets → Custom columns**, create a column script (for example `shop/code`) that returns an application code from the response body:
 
 ```lua
 local data = entry.resp and entry.resp.body:as_json()
 return data and data.code or nil
 ```
 
-Switch to **Professional mode**, enter the expression below and press Enter. The built-in `@code` column matches the HTTP status and `shop/code` matches the code in the response body. Requests #8 and #2 match in this example.
+Switch to **Professional mode**, enter the expression below and press Enter. The built-in `@code` column matches the HTTP status and `shop/code` matches the extracted application code:
 
 ```text
 @code(ext'200') & shop/code(ext'STOCK_INSUFFICIENT')
@@ -67,38 +103,39 @@ Switch to **Professional mode**, enter the expression below and press Enter. The
 
 </details>
 
-## Debug with an AI agent
+### Debug with an AI agent
 
-Once you [connect the Skill](#connect-an-agent), an external agent can read captures, configure rules and update columns and filters in the UI through the management HTTP API. The Skill is optional for everyday capture.
+Once you [connect the Skill](#connect-an-agent), an external agent can read captures, configure rules and sync columns and filters to the UI through the management HTTP API. The Skill is optional for everyday capture.
 
-> In the Checkout session, add columns for the order ID, result code and message. Find HTTP 200 responses where the result isn’t OK, then narrow the list to orders with insufficient stock and report the request IDs.
+> Example prompt: In the Checkout session, add columns for the order ID, result code and message. Find HTTP 200 responses where the result isn’t OK, then narrow the list to orders with insufficient stock and report the request IDs.
 
-![The management API adds columns, filters the table down to four failed orders and then narrows it to the two stock errors](docs/images/agent-en.gif)
+![The management API adds columns and progressively narrows the filtered table](docs/images/agent-en.gif)
 
-You can ask the agent to investigate further or verify a fix.
+Typical agent workflows:
 
-- **Check the source.** Inspect the scripts that ran on request #8. Did the stock error come from the upstream server or a local mock?
-- **Wait for a new request.** When I try again, check the result code and available stock on the next `POST /checkout`. Keep my current filter.
-- **Pick up a teammate’s investigation.** Open the session link I provided, find retries for the same order and compare the results.
+- **Trace the source of a response**: Inspect the interceptors and edits applied to a request to tell upstream responses apart from local mocks.
+- **Watch for new traffic**: Keep the current view and filters intact, wait for the next request, and verify key fields or status codes.
+- **Pick up a shared investigation**: Pass a read-only session share link directly so the agent can summarize failures or compare retries.
 
 [Agent debugging practices](skills/proxycrab/references/best-practices.md) · [Read the saved session view](skills/proxycrab/references/http-api.md#session-view-table-helper)
 
-## Change traffic with Lua and trace each edit
+### Lua interception, breakpoints and change history
 
-Open **Interceptors** on request #8 to see where the stock error came from. The request interceptor set `_crab_skip` to skip the upstream call. The response interceptor then wrote the JSON containing `STOCK_INSUFFICIENT`.
+Each session has separate request and response interceptor chains. Reorder scripts, toggle them individually, or call `breakpoint(30000)` in Lua to pause traffic for up to 30 seconds. While paused, you can run an ad hoc script to modify the request or response, extend the timeout, or release it.
 
-![The execution history for request #8 shows the upstream skip, response header changes and JSON replacement](docs/images/history-en.png)
+Every modification is auditable and replayable:
 
-Each session has separate request and response interceptor chains. Reorder scripts, toggle them individually or call `breakpoint(30000)` in Lua to pause for up to 30 seconds. While paused, you can run an ad hoc script, extend the timeout or release the request.
+- **Executed source and diff history**: Inspect the exact Lua code that ran and every change it made, even after the script is edited later.
+- **Pre-interceptor snapshots and replay**: Changes to the method, URL, status, headers or body automatically save a snapshot taken before the interceptor ran. Replaying from a snapshot sends the request through the target session’s **current** interceptor chain.
 
-You can inspect the source that ran and the changes it made even after someone edits the script. Changes to the method, URL, status, headers or body also preserve a snapshot from the start of that interceptor. Replaying a request from a snapshot runs it through the target session’s **current** interceptor chain.
+![Interceptor execution history showing an upstream skip, response header updates and JSON body replacement](docs/images/history-en.png)
 
 <details>
 <summary>See a breakpoint in action and explore the Lua API</summary>
 
-In another mock checkout, an ad hoc script changes the available stock to 3 and the result code to `OK`. Check the updated response before releasing it.
+Run an ad hoc Lua script while a response is paused at a breakpoint, inspect the updated body, and release it:
 
-![A Lua script changes the available stock and result code while the response is paused](docs/images/lua-debugging-en.jpg)
+![A Lua script modifies response fields while paused at a breakpoint](docs/images/lua-debugging-en.jpg)
 
 | Task | Capabilities |
 | --- | --- |
@@ -114,22 +151,22 @@ HTTP bodies stream by default. Reading an original body from Lua waits for the f
 
 </details>
 
-## Share live traffic and reusable settings
+### Share live traffic and reusable settings
 
-Right-click a session and choose **Share link**. Teammates can follow new requests, filter independently, inspect snapshots and WebSocket messages, download bodies and export HAR files in a browser. They don’t need to install ProxyCrab.
+Right-click a session and choose **Share link**. Teammates can follow new requests, filter independently, inspect snapshots and WebSocket messages, download bodies and export HAR files in a browser—no ProxyCrab install required.
 
-![A read-only session in dark mode shows both stock errors and compares quantity requested with stock available](docs/images/share-en.png)
+![A read-only session in dark mode with independent filtering and side-by-side detail panels](docs/images/share-en.png)
 
-- **Point to a request.** Once sharing is on, copy a link focused on a row. Recipients can still view the entire session. The service must be running and reachable. Links can persist across restarts and expire when you turn off sharing.
-- **Control what readers see.** Configure [read-time redaction](docs/backend-api.md#redaction-library-and-bindings) to hide or replace fields on supported reads while preserving the original capture. Script source, modification history, tags and raw asset downloads are outside its scope.
-- **Reuse a setup.** Enable **Allow downloading session config** and choose which assets to include. Teammates can drop the ZIP into ProxyCrab to import interceptors, columns, filters and assets. The bundle excludes capture history. [Configuration bundles](docs/session-config-bundles.md)
-- **Build a custom view.** Import an HTML, CSS and JavaScript package under **Assets → Session pages**, then select it in sharing settings. Pages read session data through a read-only interface. Use one to follow an order across requests or summarize error codes. [Request summary example](examples/session-pages/request-summary/) · [Page development guide](docs/session-pages.md)
+- **Point to a specific request**: Copy a link focused on a single row (recipients can still view the entire session). The service must remain running and reachable; links can persist across restarts and expire when sharing is turned off.
+- **Read-time redaction**: Configure [redaction rules](docs/backend-api.md#redaction-library-and-bindings) to hide or replace sensitive fields on supported reads while preserving the original capture. Script source, modification history, tags and raw asset downloads are outside its scope.
+- **Reuse a setup**: Enable **Allow downloading session config** and select included assets. Teammates can drop the ZIP into ProxyCrab to import interceptors, columns, filters and assets without capture history. [Configuration bundles](docs/session-config-bundles.md)
+- **Custom session pages**: Import an HTML, CSS and JavaScript package under **Assets → Session pages** and enable it in sharing settings to build read-only dashboards such as request traces or error-code summaries. [Request summary example](examples/session-pages/request-summary/) · [Page development guide](docs/session-pages.md)
 
-## Inspect WebSocket messages in both directions
+### Inspect WebSocket messages in both directions
 
 Follow text and binary messages on the timeline and see which messages were sent, dropped or generated by a script. Here the interceptor drops the client’s `ping` at #5 and sends `pong` back to the client at #6.
 
-![WebSocket message #6 links to the triggering message #5 and the orders/heartbeat script](docs/images/websocket-en.png)
+![WebSocket message #6 links to the triggering message #5 and the interceptor script](docs/images/websocket-en.png)
 
 <details>
 <summary>View the request interceptor that handles ping and pong</summary>
@@ -150,7 +187,7 @@ This example handles application text messages named `ping` and `pong`. ProxyCra
 
 </details>
 
-## More features
+### More features
 
 | Feature | What you can do |
 | --- | --- |
@@ -160,42 +197,6 @@ This example handles application text messages named `ping` and `pong`. ProxyCra
 | HAR export | Export filtered HTTP records. WebSocket message history is excluded. |
 | Workspace assets | Reuse files for mocks, body replacements and replay. |
 | Utilities | Convert Base64, decode and verify JWTs, generate QR codes and compare text. |
-
-## Quick start
-
-### Desktop app
-
-1. Create a session. The UI activates the first session automatically. If you have several, right-click the one you want and choose **Set active**.
-2. Start the proxy from the toolbar. The desktop app leaves it off at launch. The default proxy port is `8089`.
-3. Point your device or app’s HTTP/HTTPS proxy at the machine running ProxyCrab and its proxy port. With Clash, choose a local IP under **Connect → Proxy connection**, enable the subscription and import it.
-4. To capture HTTPS, download the CA under **Connect → Certificate setup**, then install and trust it on the device. Clients that pin certificates may block capture.
-5. Send a request and check the active session. With no active session, traffic is forwarded directly by default. [Lua routing rules](docs/lua-api.md#routing-scripts) can change this behavior.
-
-### CLI and browser UI
-
-Run this command locally or on a remote machine to start the proxy and its embedded management UI.
-
-```bash
-proxycrab-cli run --workspace /path/to/workspace
-```
-
-Open the management URL printed in the terminal and enter the access token for this run. On first use, create and activate a session in the browser, then follow the desktop steps to connect your device.
-
-The proxy defaults to port `8089`. The UI and HTTP API share port `18089`. Override them with `--proxy-port` and `--api-port`. The default HTTP connection is unencrypted. For remote access, use SSH port forwarding or a reverse proxy with authentication and TLS.
-
-### Connect an agent
-
-On the desktop app, open **AI → Manage skills**, select the parent directory your agent uses for skills and sync. If you use the CLI, run this command on the machine hosting your agent.
-
-```bash
-proxycrab-cli install-skill --parent ~/.agents/skills
-```
-
-The bundled scripts require Node.js 18 or later. Give the agent the session name or ID, especially if the session you’re viewing differs from the active one. For a read-only investigation, you can also provide a session share link directly.
-
-Use **AI → AGENTS.md presets** to guide agent behavior and **System → Settings → Management API** to configure permissions. Desktop supports allow, deny and manual approval. The CLI supports allow and deny. Use an API key for remote management and the browser access token to sign in to the UI.
-
-[ProxyCrab Skill](skills/proxycrab/SKILL.md) · [Connection and authentication](skills/proxycrab/references/http-api.md#connection-authentication-and-envelopes)
 
 ## Documentation and development
 
@@ -213,14 +214,14 @@ ProxyCrab uses Rust, Tauri and Vue. The desktop app and CLI share the proxy core
 | `src/api/generated` | TypeScript bindings generated from Rust types by ts-rs, checked into the repository and verified in CI |
 | `skills/proxycrab` | Agent Skill, scripts and reference docs |
 
-Install dependencies and start the desktop development environment.
+Install dependencies and start the desktop development environment:
 
 ```bash
 pnpm install
 pnpm tauri dev
 ```
 
-To build the CLI, first build the frontend assets it embeds.
+To build the CLI, first build the frontend assets it embeds:
 
 ```bash
 pnpm build
