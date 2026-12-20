@@ -1,237 +1,207 @@
-# ProxyCrab
+<div align="center">
 
-[English](README.en.md) | 简体中文
+# <img src="src-tauri/icons/128x128.png" alt="" width="40" align="center"> ProxyCrab
 
-支持 Agent 协作的 HTTP/HTTPS 抓包与调试工具。
+**面向开发者与 AI Agent 的开源网络流量调试工作台**
 
-通过 Lua 定制请求与响应，检查 WebSocket 双向消息，把 Session 分享给同事或 Agent。支持桌面应用，也支持通过 CLI 运行并在浏览器中管理。
+[![Release](https://img.shields.io/github/v/release/Yricky/proxycrab)](https://github.com/Yricky/proxycrab/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Yricky/proxycrab/total)](https://github.com/Yricky/proxycrab/releases)
+[![License](https://img.shields.io/github/license/Yricky/proxycrab)](LICENSE)
 
-![ProxyCrab 主界面：Session、业务自定义列与请求详情](docs/images/overview.png)
+[下载](https://github.com/Yricky/proxycrab/releases/latest) · [快速开始](#快速开始) · [Agent](#配置-agent) · [Lua&nbsp;API](docs/lua-api.md) · [HTTP&nbsp;API](docs/backend-api.md)
 
-> 本页截图来自实际运行的 CLI 浏览器管理界面，使用独立演示工作区和本机生成的示例流量。
+[English](README.en.md) · 简体中文
 
-## 核心能力
+</div>
 
-### 与 Agent 一起调试真实流量
+ProxyCrab 是一款用 Rust 构建的免费 HTTP/HTTPS 抓包工具。你可以使用桌面应用，也可以部署 CLI，通过浏览器管理。抓包和分享都能在内网完成。
 
-ProxyCrab 提供管理 HTTP API 和配套 Skill，让 Agent 直接读取抓包数据、配置调试规则，并将操作结果同步到界面。
+- **自定义业务视图**，按订单号、错误码或请求标识筛选流量。
+- **与 Agent 协作**，让它分析请求、配置 Mock，在界面里核对结果。
+- **追溯流量修改**，查看当时执行的 Lua 源码、修改记录和入口快照。
+- **分享调试现场**，让同事通过只读链接跟进新请求，复用脚本和配置。
 
-你可以让 Agent：
+[![商城结算会话中，订单 PC-1042 的 HTTP 状态为 200，业务码为 STOCK_INSUFFICIENT。下方并排显示订单字段和响应正文。](docs/images/overview.png)](docs/images/overview.png)
 
-- 找出失败请求，结合请求和响应内容分析原因。
-- 等待下一条符合条件的请求，检查问题是否再次出现。
-- 提取业务字段，创建自定义列与过滤条件。
-- 编写 Lua 拦截器，配置接口 Mock 或调整请求。
-- 读取 Session 分享链接，根据指定流量协助排查。
+## 下载与安装
 
-例如：
+[从 GitHub Releases 下载桌面应用或 CLI](https://github.com/Yricky/proxycrab/releases/latest)，按系统和处理器选择附件。
 
-> 检查这个 Session 中登录失败的请求，将响应里的业务错误码添加为一列，并说明失败原因。
+| 系统 | 架构 | 桌面应用 | CLI |
+| --- | --- | --- | --- |
+| macOS | Apple Silicon（ARM64）、Intel（x64） | DMG | `.tar.gz` |
+| Windows | x64、ARM64 | EXE，x64 另有 MSI | `.zip` |
+| Linux | x64、ARM64 | AppImage | `.tar.gz` |
 
-工作区支持 AGENTS.md 行为预设，可选择只读取现有数据，或允许 Agent 调整调试配置。管理 API 提供按操作配置的权限，桌面端还支持人工审批。
+> 本页截图来自开发分支的 CLI 浏览器界面，使用本地模拟流量。右键添加自定义列、自定义详情布局和部分 Lua 扩展在 v1.4.0 中尚不可用。各版本的功能请参考[发布说明](https://github.com/Yricky/proxycrab/releases)。
 
-Agent 能力由外部 Agent 配合 ProxyCrab Skill 提供。
+## 从 HTTP 200 中找出失败的订单
 
-### 用 Lua 控制请求与响应
+上图中，10 次结算请求都返回了 HTTP 200。选中的第 8 条记录显示，订单 `PC-1042` 需要 3 件商品，可用库存只有 1 件。把响应里的 `code` 提取出来，就能从整批请求里找到同类问题。
 
-为每个 Session 组织独立的请求、响应拦截器链，按顺序执行、启停和调整脚本。
+1. 打开请求详情，在响应 JSON 中右键 `code`，选择 **添加为自定义列**。请求 JSON、Query 参数、请求头和响应头也支持这个操作。
+2. 在新列中右键库存不足的单元格，选择 **作为过滤条件 → 精确匹配**。也可以排除该值，或用 AND / OR 与已有条件组合。ID 和时间列支持范围筛选。
+3. 在详情区点击 **配置详情布局**，把订单字段和响应正文放在同一个标签页里，像图中一样并排核对。
 
-- **修改流量**：调整 URL、请求方法、请求头、响应状态码和 Body。
-- **构造 Mock**：跳过上游请求，使用文本或工作区资源返回响应。
-- **测试网络行为**：限制请求与响应 Body 的传输速度，设置上游请求和响应流空闲超时。
-- **断点调试**：暂停请求，在当前状态上执行临时 Lua，再继续处理。
-- **追溯执行过程**：查看历史执行源码、修改记录和执行入口快照。
+![在订单详情的响应 JSON 中右键业务码，选择添加为自定义列](docs/images/custom-columns.png)
 
-例如，在响应拦截器中修改 JSON：
+每个 Session（会话）保存自己的列和过滤条件。详情布局保存在当前客户端。右键加列会自动生成 Lua 脚本，同一来源可复用已有脚本。若脚本内容不同，可先查看差异再决定是否覆盖。
 
-```lua
-local data = resp.body:as_json()
-if data then
-    data.message = "Hello from ProxyCrab"
-    resp.body:replace_with_string(json.encode(data))
-end
-```
+<details>
+<summary>用 Lua 定义业务列，再用 DSL 组合筛选</summary>
 
-脚本后续发生变化，也可以通过抓包记录查看当时实际执行的版本。
-
-![Lua 调试：暂停结算响应并执行临时脚本](docs/images/lua-debugging.jpg)
-
-所有 Lua 脚本均可使用 AES/SM4 的 CBC/ECB 加解密（必须指定 PKCS7）、Hex 编解码、
-SHA-256/SHA-512/SM3 摘要和 HMAC，以及 gzip/deflate/br/zstd 压缩与解压，
-用于检查抓包数据或在拦截器中处理二进制内容。
-详见 [Lua API](docs/lua-api.md)。
-
-### 分享调试现场，复用调试配置
-
-为 Session 创建只读链接，让接收者直接通过浏览器查看流量，无需安装 ProxyCrab。
-
-分享页面支持：
-
-- 持续查看新请求和请求完成状态。
-- 独立筛选、排序、本地调整列宽和查看详情；不提供列配置修改入口。
-- 通过链接直接定位指定请求。
-- 查看 WebSocket 消息、历史拦截结果和快照。
-- 下载 Body、导出 HAR。
-
-链接可以临时使用，也可以设置为重启后保留；关闭分享后立即失效。可为分享链接配置读取时脱敏策略，在支持的读取范围内隐藏或替换敏感字段，同时保留原始抓包数据。
-
-需要复用调试配置时，还可以开放 **Session 配置下载**，打包相关拦截器、过滤器、自定义列和选定资源。接收者拖入 ZIP，选择要导入的 Session，并处理文件冲突。
-
-配置包不包含抓包历史，脚本使用的资源需要由分享者选择。
-
-详见 [Session 配置分享与导入](docs/session-config-bundles.md)。
-
-## 更多调试方式
-
-### WebSocket 双向消息调试
-
-在双向时间轴中检查客户端与服务端消息，查看文本或二进制内容，并追踪连接状态。
-
-通过 Lua 消息回调，可以：
-
-- 丢弃指定消息。
-- 向客户端或服务端发送消息。
-- 组合丢弃与发送，实现消息替换。
-- 读取已处理的历史消息。
-- 查看生成来源、触发关系以及发送或丢弃结果。
-
-例如，在请求拦截器中注册回调，拦截客户端的 `ping` 并直接回复 `pong`：
-
-```lua
-req:on_ws_message(function(ws)
-    local message = ws.message
-    if message.direction == "request"
-        and message.type == "text"
-        and message.body == "ping" then
-        ws:drop()
-        ws:send("response", "pong", "text")
-    end
-end)
-```
-
-当前支持通过 HTTP/1.1 Upgrade 建立的 WebSocket 连接。
-
-![WebSocket 调试：双向消息时间轴与 Lua 生成消息的来源](docs/images/websocket.png)
-
-### 把业务字段放进抓包列表
-
-除了方法、URL、状态码等内置列，还可以通过 Lua 从请求和响应中提取业务字段，创建自定义列与过滤条件。
-
-例如，将响应中的业务错误码显示为一列：
+在 **资产 → 自定义列** 中创建名为 `shop/code` 的列脚本，直接返回业务码字符串。这里的脚本名由你指定，右键生成的脚本会有自己的名称。
 
 ```lua
 local data = entry.resp and entry.resp.body:as_json()
 return data and data.code or nil
 ```
 
-适合检查“HTTP 状态码为 200，但业务处理失败”等情况，也可以用于展示订单号、请求标识或业务状态。也可以在请求或响应详情的 JSON 正文中右键字段，或在 Query 参数、请求头/响应头行上右键，选择“添加为自定义列”，直接生成列脚本并添加到当前 Session 列尾。同一来源会复用已有脚本；脚本内容不一致时会在比对窗口确认后覆盖。
+切换到 **专业模式**，输入下面的表达式并按回车。内置列 `@code` 匹配 HTTP 状态码，`shop/code` 匹配响应正文中的业务码。示例中命中第 8 和第 2 条记录。
 
-每个 Session 保存自己的列配置和过滤条件。右键单元格选择“作为过滤条件”，即可按该列与单元格文本立即进行包含匹配（非正则）；支持内置可过滤列和自定义列，ID 与时间列不提供该项。分享页只在本地应用过滤。菜单顶部以单行小字提示日志编号和单元格内容，超出部分省略。
+```text
+@code(ext'200') & shop/code(ext'STOCK_INSUFFICIENT')
+```
 
-![业务自定义列：按错误码筛选 HTTP 200 的结算失败请求](docs/images/custom-columns.png)
+[过滤 DSL](docs/filter-dsl.md) · [自定义列 API](docs/lua-api.md#custom-columns)
 
-### 桌面操作与远程浏览器管理
+</details>
 
-在本机使用桌面应用，或在远程调试机上启动 CLI，通过浏览器管理代理。
+## 与 AI Agent 一起调试
 
-两种运行方式共享代理核心和主要调试界面。CLI 内嵌浏览器管理页面，不需要另外部署前端服务。
+[配置 Skill](#配置-agent) 后，外部 Agent 可以通过管理 HTTP API 读取抓包数据、设置调试规则，并将列和过滤条件同步到界面。普通抓包无需安装 Skill。
 
-| 运行方式 | 当前构建目标 |
+> 在「商城结算」会话里，把订单号、业务码和业务结果加到列表。先找出 HTTP 200 但业务码不是 OK 的请求，再筛选库存不足的订单，列出对应的请求 ID。
+
+![通过管理 API 添加业务列，筛出四条业务失败记录，再缩小到两条库存不足的记录](docs/images/agent.gif)
+
+还可以让 Agent 继续核实原因或验证修复。
+
+- **核对来源**。检查第 8 条记录实际执行的脚本，判断库存不足的响应是上游返回的，还是本地 Mock 生成的。
+- **等待新请求**。等我再次结算后，检查下一条 `POST /checkout` 的业务码和可用库存，保留当前筛选条件。
+- **接手同事的问题**。读取我提供的 Session 分享链接，找出同一订单的重试记录并比较结果。
+
+[Agent 排查实践](skills/proxycrab/references/best-practices.md) · [按已保存的会话视图读取数据](skills/proxycrab/references/http-api.md#session-view-table-helper)
+
+## 用 Lua 控制流量，追溯每一步修改
+
+打开第 8 条记录的 **拦截器** 标签页，就能看出这次结算走了本地 Mock。请求拦截器设置了 `_crab_skip`，跳过上游请求。响应拦截器随后写入了包含 `STOCK_INSUFFICIENT` 的 JSON。
+
+![第 8 条请求的拦截记录，显示跳过上游、设置响应头和替换 JSON 的执行顺序](docs/images/history.png)
+
+每个 Session 有独立的请求和响应拦截器链。可以调整顺序、逐个启停，或在 Lua 中调用 `breakpoint(30000)` 暂停最多 30 秒。暂停期间可以执行临时脚本、延长等待时间或放行。
+
+即使脚本后来改过，仍能查看当时执行的源码和修改记录。方法、URL、状态码、Header 或 Body 被修改时，还能查看进入该拦截器前的快照。从快照重放请求时，会经过目标 Session **当前**的拦截器链。
+
+<details>
+<summary>查看断点示例和 Lua 能力</summary>
+
+在另一次模拟结算中，用临时脚本把可用库存改为 3，业务码改为 `OK`。放行前就能检查修改后的响应。
+
+![在响应断点中执行临时 Lua，并查看修改后的库存和业务码](docs/images/lua-debugging.jpg)
+
+| 用途 | 支持内容 |
 | --- | --- |
-| 桌面应用 | macOS ARM64（DMG）、Linux x64（AppImage）、Windows x64（EXE / MSI） |
-| CLI | Linux x64 / ARM64、macOS ARM64、Windows x64 |
+| 改写与 Mock | 请求方法、URL、状态码、Header、Body，返回文本或工作区资源 |
+| 网络控制 | 请求和响应 Body 限速，上游请求超时、响应流空闲超时 |
+| 数据处理 | JSON、Base64、Hex、Bytes、Protobuf 无 Schema 解析及带 Schema 编解码 |
+| 加解密与摘要 | AES、SM4、SHA-256、SHA-512、SM3、HMAC |
+| 压缩与解压 | gzip、deflate、Brotli、Zstandard |
 
-部分宿主能力有所区别：桌面端提供人工审批和 Skill 路径管理；CLI 提供允许/拒绝权限配置，并通过本地命令安装 Skill。
+HTTP Body 默认流式转发。Lua 读取原始 Body 时需要等待内容接收完毕，SSE 等长连接可能一直没有结束。
 
-### 其他能力
+[Lua API 与示例](docs/lua-api.md) · [拦截器执行记录](docs/backend-api.md#session-interceptors)
+
+</details>
+
+## 分享调试现场与配置
+
+右键 Session，选择 **链接分享**。同事可以在浏览器里实时跟进新请求，独立筛选、查看快照和 WebSocket 消息、下载 Body 或导出 HAR，无需安装 ProxyCrab。
+
+![深色模式的只读分享页显示两条库存不足的订单，下方并排对照购买数量和可用库存](docs/images/share.png)
+
+- **定位到某条请求**。分享开启后，可以从列表复制聚焦到某一行的链接。接收者仍可查看整个 Session。分享期间服务需要在线，接收者需要能访问分享地址。链接可设为重启后保留，关闭分享后失效。
+- **控制读取内容**。可配置[读取时脱敏](docs/backend-api.md#redaction-library-and-bindings)，在支持的范围内隐藏或替换字段，保留原始抓包数据。脚本源码、修改历史、标签和原始资源下载不在脱敏范围内。
+- **复用调试配置**。开启 **允许下载 Session 配置**，选择随附资源。同事拖入 ZIP 即可导入拦截器、列、过滤器和资源。配置包不含抓包历史。[配置包说明](docs/session-config-bundles.md)
+- **制作业务分析页**。在 **资产 → 会话页面** 中导入 HTML、CSS 和 JavaScript 页面包，再在分享设置中勾选。页面通过只读接口访问会话数据，可用于展示订单链路或错误码分布。[请求摘要示例](examples/session-pages/request-summary/) · [页面开发指南](docs/session-pages.md)
+
+## 调试 WebSocket 双向消息
+
+在时间轴中查看文本和二进制消息，追踪消息来源、触发关系以及发送或丢弃结果。下图中，拦截器丢弃了客户端发来的 `ping`（#5），并直接向客户端回复 `pong`（#6）。
+
+![WebSocket 时间轴选中第 6 条消息，显示触发它的第 5 条消息和发送脚本 orders/heartbeat](docs/images/websocket.png)
+
+<details>
+<summary>查看处理 ping 和 pong 的请求拦截器</summary>
+
+```lua
+req:on_ws_message(function(ws)
+    local msg = ws.message
+    if msg.direction == "request" and msg.type == "text" and msg.body == "ping" then
+        ws:drop()
+        ws:send("response", "pong", "text")
+    end
+end)
+```
+
+这里的 `ping` 和 `pong` 是应用发送的文本消息。当前支持通过 HTTP/1.1 Upgrade 建立的 WebSocket 连接。脚本还可以读取历史消息，或组合丢弃和发送来替换消息。
+
+[WebSocket 回调 API](docs/lua-api.md#websocket-interception-callbacks)
+
+</details>
+
+## 更多功能
 
 | 功能 | 用途 |
 | --- | --- |
-| 请求编辑与重放 | 修改并重新发送请求，经过所选 Session 的拦截器链 |
-| CA 下载与 Clash 订阅 | 通过证书下载、订阅链接和二维码配置设备接入 |
-| Session 归档与恢复 | 按问题或调试阶段保存、整理抓包记录 |
-| Lua 分流规则 | 查询会话并将流量分配到指定 Session、当前活跃 Session，或直接转发 |
-| Body 查看与下载 | 查看文本、图片及 Protobuf/gRPC 数据结构，下载完整解码内容 |
-| HAR 导出 | 导出当前筛选结果中的 HTTP 请求记录 |
-| 工作区资源 | 为 Mock、Body 替换和请求重放管理可复用文件 |
-| 调试小工具 | Base64 编解码、JWT 解码与验签、二维码、文本比对 |
+| 请求编辑与重放 | 从抓包或历史快照创建请求，修改后发送，或复制为 cURL |
+| Session 分流与归档 | 用 Lua 将流量分配到指定会话或直接转发，按问题归档和恢复记录 |
+| Body 查看与下载 | 查看 JSON、图片、十六进制、SSE 和 Protobuf/gRPC 数据，下载完整解码内容 |
+| HAR 导出 | 导出筛选后的 HTTP 记录，不包含 WebSocket 消息历史 |
+| 工作区资源 | 管理可复用的 Mock 文件、替换内容和请求重放资源 |
+| 调试工具 | Base64 编解码、JWT 解码与验签、二维码、文本比对 |
 
 ## 快速开始
 
 ### 桌面应用
 
-1. 启动 ProxyCrab，创建一个 Session 并将其设为活跃。
-2. 打开“连接”中的“证书配置”，下载 CA；需要抓取 HTTPS 时，在被调试设备上安装并信任它。
-3. 将设备或应用的 HTTP/HTTPS 代理指向 ProxyCrab 所在机器，默认代理端口为 `8089`。
-4. 在 ProxyCrab 中启动代理。
-5. 发起请求，在 Session 中查看捕获结果。
-
-使用 Clash 接入时，可以在“代理连接”页面选择本机 IP，开启并导入订阅。
-
-桌面应用启动时代理默认停止。没有活跃 Session 时，流量默认直接转发；分流脚本可查询未归档会话列表并返回会话 ID，将流量捕获到指定 Session。原有 `true`（活跃会话）和 `false` / `nil`（直接转发）行为保持不变。
+1. 新建一个 Session。界面会自动激活首个会话。已有多个会话时，右键目标会话选择 **设为活跃**。
+2. 点击工具栏的启动按钮。桌面端默认不启动代理，默认代理端口为 `8089`。
+3. 将设备或应用的 HTTP/HTTPS 代理指向运行 ProxyCrab 的机器和代理端口。使用 Clash 时，可在 **连接 → 代理连接** 选择本机 IP，开启并导入订阅。
+4. 抓取 HTTPS 时，从 **连接 → 证书配置** 下载 CA，在被调试设备上安装并信任。使用证书固定的客户端可能无法直接捕获。
+5. 发起请求，在活跃会话中查看记录。默认情况下，没有活跃会话时流量会直接转发。[Lua 分流规则](docs/lua-api.md#routing-scripts)可以改变这一行为。
 
 ### CLI 与浏览器管理
+
+在本机或远程调试机上运行以下命令。CLI 会启动代理和内嵌的 Web 管理界面。
 
 ```bash
 proxycrab-cli run --workspace /path/to/workspace
 ```
 
-CLI 启动后运行代理，并输出浏览器管理地址和 Access Token。打开地址，输入 Token，即可进入管理界面。
+打开终端输出的管理地址，输入本次运行的 Access Token。首次使用时，在浏览器中创建并激活 Session，再按桌面端的步骤配置设备。
 
-默认端口：
+默认代理端口为 `8089`，管理界面与 HTTP API 共用 `18089`。可用 `--proxy-port` 和 `--api-port` 修改。默认 HTTP 连接不加密，远程访问建议通过 SSH 端口转发或配置了认证和 TLS 的反向代理。
 
-| 服务 | 端口 |
-| --- | --- |
-| HTTP/HTTPS 代理 | `8089` |
-| 管理界面与 HTTP API | `18089` |
+### 配置 Agent
 
-可通过启动参数覆盖监听配置：
-
-```bash
-proxycrab-cli run \
-  --workspace /path/to/workspace \
-  --proxy-port 8089 \
-  --api-port 18089
-```
-
-远程访问可使用 SSH 端口转发，或通过配置了认证和 TLS 的反向代理访问。默认 HTTP 连接不加密，应在可信网络中使用。
-
-### 配置 Agent Skill
-
-桌面端打开 **AI → 管理 Skill**，配置 Agent 使用的 Skill 父目录并同步。
-
-CLI 用户可以运行：
+在桌面应用中打开 **AI → 管理 Skill**，选择 Agent 使用的 Skill 父目录并同步。使用 CLI 时，在 Agent 所在机器上运行以下命令。
 
 ```bash
 proxycrab-cli install-skill --parent ~/.agents/skills
 ```
 
-随后让支持该 Skill 的 Agent 读取 ProxyCrab 工作区，或提供 Session 分享链接进行排查。
+配套脚本需要 Node.js 18 或更高版本。向 Agent 指定要排查的 Session 名称或 ID，尤其是在查看的会话和活跃会话不同时。只读排查也可以直接提供 Session 分享链接。
 
-需要对齐用户日志表上下文时，可使用 [Session 视图读取脚本](skills/proxycrab/references/http-api.md#session-view-table-helper)；读取选项不会修改已保存的列或过滤器。
+在 **AI → AGENTS.md 预设** 中设置 Agent 的行为指引，在 **系统 → 设置 → 管理接口** 中配置实际操作权限。桌面端支持允许、拒绝和人工审批，CLI 支持允许和拒绝。远程管理使用 API Key，浏览器 Access Token 仅用于登录管理界面。
 
-详见 [ProxyCrab Skill](skills/proxycrab/SKILL.md)。
+[ProxyCrab Skill](skills/proxycrab/SKILL.md) · [连接与认证](skills/proxycrab/references/http-api.md#connection-authentication-and-envelopes)
 
-## 使用说明
+## 文档与开发
 
-- HTTPS 解密需要被调试客户端信任 ProxyCrab CA；使用证书固定的客户端可能无法直接捕获。
-- 读取时脱敏需要配置脚本，仅作用于支持的数据读取范围；原始抓包与转发内容保持不变。
-- HTTP Body 默认流式处理；Lua 调用 Body 读取方法时，需要等待完整内容，不适合直接读取无限流。
-- HAR 导出保留 HTTP 记录，不包含 WebSocket 消息历史。
-- Session 分享需要服务保持运行，并且接收者能够访问分享地址。
+[管理 API 与权限](docs/backend-api.md) · [Lua API](docs/lua-api.md) · [过滤 DSL](docs/filter-dsl.md) · [会话页面](docs/session-pages.md) · [运行与开发细节](docs/runtime-notes.md)
 
-## 文档
-
-- [管理 API、权限与 Session 分享](docs/backend-api.md)
-- [Lua API 与示例](docs/lua-api.md)
-- [Session 配置分享与导入](docs/session-config-bundles.md)
-- [Agent Skill 与操作流程](skills/proxycrab/SKILL.md)
-- [Agent 排查实践](skills/proxycrab/references/best-practices.md)
-- [运行与开发细节](docs/runtime-notes.md)
-
-## 开发
-
-项目使用 Rust、Tauri 和 Vue。桌面应用与 CLI 复用代理核心、管理接口和前端代码。
+项目使用 Rust、Tauri 和 Vue。桌面端和 CLI 共用代理核心、管理接口与前端。
 
 | 目录 | 内容 |
 | --- | --- |
@@ -240,29 +210,25 @@ proxycrab-cli install-skill --parent ~/.agents/skills
 | `src-tauri` | 桌面应用集成 |
 | `cli-app` | CLI 与内嵌浏览器管理服务 |
 | `src` | Vue 管理界面与 Session 分享页面 |
-| `src/api/generated` | ts-rs 从 Rust 类型生成的 TS 绑定（`cargo test --workspace` 产出，提交入库，CI 校验未漂移） |
+| `src/api/generated` | ts-rs 从 Rust 类型生成的 TypeScript 绑定，提交入库并由 CI 校验 |
 | `skills/proxycrab` | Agent Skill、脚本与参考文档 |
 
-安装前端依赖：
+安装依赖后启动桌面开发环境。
 
 ```bash
 pnpm install
-```
-
-启动桌面开发环境：
-
-```bash
 pnpm tauri dev
 ```
 
-构建 CLI 时，先生成需要嵌入的前端资源：
+构建 CLI 时，先生成需要嵌入的前端资源。
 
 ```bash
 pnpm build
-cargo build --release -p proxycrab-cli
+cargo build --release --locked -p proxycrab-cli
 ```
 
-检查与测试：
+<details>
+<summary>检查、测试和发布流程</summary>
 
 ```bash
 cargo check --workspace
@@ -272,19 +238,15 @@ pnpm test:unit
 pnpm build
 ```
 
-Linux AppImage 的 WebKit 开发方式及其他实现细节见[运行与开发细节](docs/runtime-notes.md)。
+`cargo test --workspace` 会重新生成 TypeScript 绑定。Linux AppImage 所用 WebKit 的开发方式见[运行说明](docs/runtime-notes.md#linux-development-against-the-packaged-webkit)。
 
-### CI 构建与 Release
+推送 `build/*` 分支或手动运行 [Build Artifacts](.github/workflows/build.yml) 会构建桌面与 CLI 产物。推送 `build/v` 开头的分支时，桌面与 CLI 构建成功后会发布正式 Release。例如 `build/v1.2.0` 对应 `v1.2.0`。再次推送同一分支会更新附件并将标签移到本次提交。手动运行工作流仅生成构建产物。
 
-推送 `build/*` 分支或手动运行 `Build Artifacts` 工作流，会构建上表中的全部 Desktop 和 CLI 目标，并上传 CI 产物。
-
-推送以 `build/v` 开头的分支时，全部构建成功后自动发布正式 Release。例如，`build/v1.2.0` 对应标签和标题 `v1.2.0`。再次推送同一分支会更新该 Release 的附件，并将标签移至本次构建的提交。手动运行工作流不发布 Release。
-
-Release 附件直接提供 Linux AppImage、macOS DMG、Windows EXE / MSI 安装包，以及四个平台的 CLI 压缩包。
+</details>
 
 ## 支持作者
 
-ProxyCrab采用 MIT 协议开源，完全免费使用。如果觉得这款软件对你有用，可以通过[以下渠道](docs/support.md)支持一下作者
+如果 ProxyCrab 对你有帮助，欢迎通过[这些渠道](docs/support.md)支持作者。
 
 ## 友情链接
 
